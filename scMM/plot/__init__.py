@@ -1,4 +1,4 @@
-"""Cross-platform plotting defaults for SCMM."""
+"""Cross-platform plotting defaults for SCMeTA2."""
 
 import matplotlib
 

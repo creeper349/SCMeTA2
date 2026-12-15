@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "scMM"
 version = "0.4.0"
-description = "CyESI single-cell mass-spectrometry data processing"
+description = "SCMeTA2 · CyESI single-cell mass-spectrometry data processing"
 requires-python = ">=3.10"
 authors = [
-    {name="SCMM developers"}
+    {name="SCMeTA2 developers"}
 ]
 dependencies = [
     "adjustText>=1.3",

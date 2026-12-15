@@ -1,4 +1,4 @@
-# SCMM-GUI 0.4.0
+# SCMeTA2 0.4.0
 
 A local web workbench for CyESI single-cell mass spectrometry, from scan-level signals to annotated cell-by-feature matrices and statistical analysis. The Python package is named `scMM`.
 
@@ -6,26 +6,26 @@ A local web workbench for CyESI single-cell mass spectrometry, from scan-level s
 
 Cellular electrospray ionization mass spectrometry (CyESI-MS) measures metabolic signals from individual cells and provides a route to studying cellular metabolic heterogeneity. The method was introduced by Yao and colleagues in *Analytical Chemistry*. [CyESI method paper](https://doi.org/10.1021/acs.analchem.9b01419)
 
-SCMM connects mass-spectral processing with cell-level analysis. It constructs an m/z feature axis from summed MS1 spectra, locates cell events using reference-ion extracted ion chromatograms, and extracts feature intensities for the detected cell frames. The original software workflow was reported in a study of continuous single-cell monitoring of microalgal oxidative-stress responses. Version 0.3.0 extends that workflow with an interactive browser interface, reversible filtering, compound annotation, and configurable visualization. [Original SCMM workflow paper](https://doi.org/10.1021/acs.analchem.6c04519)
+SCMeTA2 connects mass-spectral processing with cell-level analysis. It constructs an m/z feature axis from summed MS1 spectra, locates cell events using reference-ion extracted ion chromatograms, and extracts feature intensities for the detected cell frames. The original software workflow was reported in a study of continuous single-cell monitoring of microalgal oxidative-stress responses. Version 0.3.0 extends that workflow with an interactive browser interface, reversible filtering, compound annotation, and configurable visualization. [Original workflow paper](https://doi.org/10.1021/acs.analchem.6c04519)
 
-![SCMM processing workflow](docs/images/workflow.png)
+![SCMeTA2 processing workflow](docs/images/workflow.png)
 
 ## Download and start
 
-Download and extract the complete `SCMM-GUI-0.4.0.zip` folder. The distribution contains Python source, configuration files, documentation, and Windows setup and launch scripts. [Download SCMM-GUI 0.4.0](https://github.com/creeper349/scMM/releases/download/v0.4.0/SCMM-GUI-0.4.0.zip) · [SCMM website](https://scmm.org.cn/) · [Previous releases](https://github.com/creeper349/scMM/releases)
+Download and extract the complete `SCMeTA2-GUI-0.4.0.zip` folder. The distribution contains Python source, configuration files, documentation, and Windows setup and launch scripts. [Download SCMeTA2 0.4.0](https://scmm.org.cn/downloads/SCMeTA2-GUI-0.4.0.zip) · [SCMeTA2 website](https://scmm.org.cn/) · [Documentation](https://scmm.org.cn/en/docs/) · [中文文档](https://scmm.org.cn/docs/) · [Previous releases](https://github.com/creeper349/SCMeTA2/releases)
 
 This update adds composable m/z operations, parallel peak processing, workflow-aligned TIC/EIC previews, and Thermo PRM export with instrument-specific AGC settings. See the [release notes](RELEASE_NOTES_0.4.0.md), [upgrade guide](UPGRADE_TO_0.4.0.md), and [language pack guide](docs/languages.md).
 
 Existing installations can use a matching patch directly in the original software folder.
 
-- [Patch from 0.3.0-fix](https://github.com/creeper349/scMM/releases/download/v0.4.0/SCMM-GUI-0.4.0-patch-from-0.3.0-fix.zip)
-- [Patch from 0.3.0](https://github.com/creeper349/scMM/releases/download/v0.4.0/SCMM-GUI-0.4.0-patch-from-0.3.0.zip)
-- [Patch from 0.2.0](https://github.com/creeper349/scMM/releases/download/v0.4.0/SCMM-GUI-0.4.0-patch-from-0.2.0.zip)
+- [Patch from 0.3.0-fix](https://scmm.org.cn/downloads/SCMeTA2-GUI-0.4.0-patch-from-0.3.0-fix.zip)
+- [Patch from 0.3.0](https://scmm.org.cn/downloads/SCMeTA2-GUI-0.4.0-patch-from-0.3.0.zip)
+- [Patch from 0.2.0](https://scmm.org.cn/downloads/SCMeTA2-GUI-0.4.0-patch-from-0.2.0.zip)
 
 ### Windows quick start
 
 1. Extract the complete release. If Conda is missing, setup downloads official Miniconda and asks you to accept its license before installation.
-2. Open the extracted `SCMM-GUI-0.4.0` folder and run `setup_scmm.cmd`.
+2. Open the extracted `SCMeTA2-GUI-0.4.0` folder and run `setup_scmm.cmd`.
 3. Choose whether to install the optional Thermo RAW reader when prompted. The installer presents the official reader license.
 4. Run `start_scmm.cmd`. Open **http://127.0.0.1:8501** in the browser and keep the launch terminal running during analysis.
 
@@ -46,7 +46,7 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 首次使用时，完整解压发行包，依次运行 `setup_scmm.cmd` 和 `start_scmm.cmd`。配置脚本复用已有环境并补齐缺失依赖，缺少 Conda 时自动下载官方 Miniconda，经用户确认许可条款后安装。Thermo RAW 读取组件在用户选择安装后配置。浏览器访问 `http://127.0.0.1:8501`。
 
-已经安装过 SCMM 的电脑，可先备份分析结果和自定义参数，将新版本源码更新到原软件目录，保留 `.scmm-env`，再运行一次 `setup_scmm.cmd` 和 `start_scmm.cmd`。自定义默认参数位于 `scMM/config/defaults.json`，更新后可按需合并到新配置中。详细步骤见[安装与更新说明](INSTALL_SCMM_GUI.md)。
+已经安装过 SCMeTA2 的电脑，可先备份分析结果和自定义参数，将新版本源码更新到原软件目录，保留 `.scmm-env`，再运行一次 `setup_scmm.cmd` 和 `start_scmm.cmd`。自定义默认参数位于 `scMM/config/defaults.json`，更新后可按需合并到新配置中。详细步骤见[安装与更新说明](INSTALL_SCMM_GUI.md)。
 
 ## Analysis workflow
 
@@ -63,9 +63,9 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 「并行提峰」默认关闭。开启后可以指定并发数或使用全部逻辑处理器。逐帧叠谱、EIC 提取和逐特征块降噪可使用多个线程，处理文件和流程节点仍按顺序进行。
 
-点击流程图上的节点，在下方修改该节点的参数。参考离子 EIC 和特征 EIC 可以分别选择窗口提取、质心匹配或 Profile 线性插值。「保存流程」将节点、连线、布局和各节点的参数保存为 `.scmm-workflow.json`，「保存参数」将各节点参数单独保存为 `.scmm-params.json`。通过「加载配置」可直接打开两种文件。换批次时在数据导入页选择质谱文件，并为导入节点选择相应的谱图或清单。H5AD 的 `uns["processing_workflow"]` 保留本次流程和生效参数。
+点击流程图上的节点，在下方修改该节点的参数。参考离子 EIC 和特征 EIC 可以分别选择窗口提取、质心匹配或 Profile 线性插值。「保存流程」将节点、连线、布局和各节点的参数保存为 `.SCMeTA2-workflow.json`，「保存参数」将各节点参数单独保存为 `.SCMeTA2-params.json`。通过「加载配置」可直接打开两种文件。换批次时在数据导入页选择质谱文件，并为导入节点选择相应的谱图或清单。H5AD 的 `uns["processing_workflow"]` 保留本次流程和生效参数。
 
-可在左侧“导入插件”加载可信 ZIP 插件包。Palantir 作为独立插件提供，导入后出现在“降维、聚类与轨迹”中。插件扩展入口和示例见 [SCMM 插件指南](docs/plugins.md)。
+可在左侧“导入插件”加载可信 ZIP 插件包。Palantir 作为独立插件提供，导入后出现在“降维、聚类与轨迹”中。插件扩展入口和示例见 [SCMeTA2 插件指南](docs/plugins.md)。
 
 ### 趋势、批次校正与预测
 
@@ -106,7 +106,7 @@ Set the X and Y gate axes independently to linear or logarithmic scale. Apply an
 
 ![Quality-control distributions](docs/images/quality-control.png)
 
-*Quality-control interface example from the SCMM usage guide.*
+*Quality-control interface example from the SCMeTA2 usage guide.*
 
 ### Preprocess, embed, cluster, and order cells
 
@@ -125,7 +125,7 @@ Pseudotime values are stored in `obs`; diffusion components are stored in `obsm[
 
 ![Embedding visualization](docs/images/embedding.png)
 
-*Embedding interface example from the SCMM usage guide. The GUI exposes the embedding, colour source, metadata key, and colour palette.*
+*Embedding interface example from the SCMeTA2 usage guide. The GUI exposes the embedding, colour source, metadata key, and colour palette.*
 
 ### Identify and annotate compounds
 
@@ -167,7 +167,7 @@ The results page provides dynamically loaded cell-by-feature tables with optiona
 
 ![Results table](docs/images/results.png)
 
-*Results interface example from the SCMM usage guide. Version 0.3.0 also provides dynamically loaded tables and selectable frozen metadata headers.*
+*Results interface example from the SCMeTA2 usage guide. Version 0.3.0 also provides dynamically loaded tables and selectable frozen metadata headers.*
 
 ## Data model
 
@@ -188,7 +188,7 @@ The source distribution also exposes the processing API and CLI.
 from scMM import CyESIData
 
 data = CyESIData.load_from_file(
-    r"D:\SCMM_DATA\example.mzML",
+    r"D:\SCMeTA2_DATA\example.mzML",
     reference_mz=[734.5929],
     mz_range=(100.0, 1000.0),
     ppm_tol=5.0,
@@ -214,11 +214,11 @@ python -m pytest -q
 
 ## Citation
 
-When using SCMM for research, cite the original software workflow and the CyESI method.
+When using SCMeTA2 for research, cite the original software workflow and the CyESI method.
 
 1. Qiao, Y.; Zhao, B.; Cheng, R.; Peng, Y.; Ma, X.; Zhang, S. Twelve-Hour Dynamic Monitoring of Microalgae Response to Oxidative Stress by Single-Cell Metabolomics Analysis. *Analytical Chemistry* **2026**, *98* (44), 31041–31051. [DOI 10.1021/acs.analchem.6c04519](https://doi.org/10.1021/acs.analchem.6c04519)
 2. Yao, H.; Zhao, H.; Zhao, X.; Pan, X.; Feng, J.; Xu, F.; Zhang, S.; Zhang, X. Label-free Mass Cytometry for Unveiling Cellular Metabolic Heterogeneity. *Analytical Chemistry* **2019**, *91* (15), 9777–9783. [DOI 10.1021/acs.analchem.9b01419](https://doi.org/10.1021/acs.analchem.9b01419)
 
 ## Support
 
-Report reproducible issues through the [GitHub issue tracker](https://github.com/creeper349/scMM/issues). Include the software version, input format, relevant settings, and the terminal traceback.
+Report reproducible issues through the [GitHub issue tracker](https://github.com/creeper349/SCMeTA2/issues). Include the software version, input format, relevant settings, and the terminal traceback.

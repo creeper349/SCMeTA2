@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.4.0"
-NAME = f"SCMM-GUI-{VERSION}"
+NAME = f"SCMeTA2-GUI-{VERSION}"
 SOURCE_VERSIONS = {"0.2.0": "0.2.0", "0.3.0": "0.3.0", "0.3.0-fix": "0.3.0.post1"}
 ROOT_FILES = [".gitignore", "pyproject.toml", "MANIFEST.in", "environment.yml", "README.md",
               "INSTALL_SCMM_GUI.md", "WINDOWS_SETUP_AND_USAGE_BILINGUAL.md", "ANNOTATION_GUIDE.md",
@@ -50,15 +50,15 @@ chcp 65001 >nul
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0{directory}\\apply_update.ps1" -Target "%~dp0." %*
 set "SCMM_PATCH_EXIT=%errorlevel%"
 echo.
-if not "%SCMM_PATCH_EXIT%"=="0" echo [SCMM] Update failed with exit code %SCMM_PATCH_EXIT%. Review the error above.
+if not "%SCMM_PATCH_EXIT%"=="0" echo [SCMeTA2] Update failed with exit code %SCMM_PATCH_EXIT%. Review the error above.
 pause
 exit /b %SCMM_PATCH_EXIT%
 '''
         manifest = dict(source_version=package_version, source_label=source, target_version=VERSION, release=NAME, files=list(files))
-        readme = f'''# SCMM {source} → {NAME}
+        readme = f'''# SCMeTA2 {source} → {NAME}
 
-1. 关闭 SCMM 网页程序及启动终端。
-2. 将本补丁完整解压到原 SCMM 软件目录，使 `apply_patch_{source}.cmd` 与原来的 `start_scmm.cmd` 同级。
+1. 关闭 SCMeTA2 网页程序及启动终端。
+2. 将本补丁完整解压到原 SCMeTA2 软件目录，使 `apply_patch_{source}.cmd` 与原来的 `start_scmm.cmd` 同级。
 3. 双击 `apply_patch_{source}.cmd`，等待程序更新和依赖检查完成。首次补齐依赖需要联网。
 4. 运行 `start_scmm.cmd`。
 
@@ -66,7 +66,7 @@ exit /b %SCMM_PATCH_EXIT%
 
 如环境配置失败，保留窗口中的错误，处理后重新运行 `setup_scmm.cmd`。可稍后选择安装可选的 Thermo RAW 组件。补丁可重复运行。
 
-Close SCMM, extract the entire patch into the existing software folder, and run `apply_patch_{source}.cmd`. It backs up the previous program, installs the complete updated source, and checks missing/incompatible dependencies. Internet access is needed for dependency installation. Then run `start_scmm.cmd`. Previous settings are in `.scmm-update-backups`.
+Close SCMeTA2, extract the entire patch into the existing software folder, and run `apply_patch_{source}.cmd`. It backs up the previous program, installs the complete updated source, and checks missing/incompatible dependencies. Internet access is needed for dependency installation. Then run `start_scmm.cmd`. Previous settings are in `.scmm-update-backups`.
 
 完整说明见更新后的 `UPGRADE_TO_{VERSION}.md`。
 '''

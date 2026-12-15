@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
-title SCMM environment setup
+title SCMeTA2 environment setup
 set "SCMM_SETUP_FILE=%~f0"
 set "SCMM_SETUP_PREFIX=%~dp0.scmm-env"
 set "SCMM_SETUP_CHECK=0"
@@ -26,10 +26,10 @@ if /i "%~1"=="--python" (
 shift
 goto arguments
 :run_setup
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $text=[IO.File]::ReadAllText($env:SCMM_SETUP_FILE); $marker='# SCMM_INSTALLER_BODY'; & ([scriptblock]::Create($text.Substring($text.LastIndexOf($marker)+$marker.Length))); } catch { Write-Host ('[SCMM] ERROR: '+$_) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; exit 1 }"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $text=[IO.File]::ReadAllText($env:SCMM_SETUP_FILE); $marker='# SCMM_INSTALLER_BODY'; & ([scriptblock]::Create($text.Substring($text.LastIndexOf($marker)+$marker.Length))); } catch { Write-Host ('[SCMeTA2] ERROR: '+$_) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; exit 1 }"
 set "SCMM_SETUP_EXIT=%errorlevel%"
 echo.
-if not "%SCMM_SETUP_EXIT%"=="0" echo [SCMM] Setup failed with exit code %SCMM_SETUP_EXIT%. Review the error above.
+if not "%SCMM_SETUP_EXIT%"=="0" echo [SCMeTA2] Setup failed with exit code %SCMM_SETUP_EXIT%. Review the error above.
 if "%SCMM_SETUP_NOPAUSE%"=="0" pause
 exit /b %SCMM_SETUP_EXIT%
 
@@ -66,7 +66,7 @@ function Install-Miniconda {
     $installer = Join-Path $cache 'Miniconda3-latest-Windows-x86_64.exe'
     New-Item -ItemType Directory -Path $cache -Force | Out-Null
     if (-not (Test-Path -LiteralPath $installer)) {
-        Write-Host '[SCMM] Conda was not found. Downloading official Miniconda...' -ForegroundColor Cyan
+        Write-Host '[SCMeTA2] Conda was not found. Downloading official Miniconda...' -ForegroundColor Cyan
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $download = "$installer.download"
         Invoke-WebRequest -UseBasicParsing -Uri 'https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe' -OutFile $download
@@ -77,11 +77,11 @@ function Install-Miniconda {
         Remove-Item -LiteralPath $installer
         throw 'Miniconda installer signature verification failed. Run setup_scmm.cmd again to download a fresh copy.'
     }
-    Write-Host "[SCMM] Miniconda will be installed for the current user in $runtimeRoot"
+    Write-Host "[SCMeTA2] Miniconda will be installed for the current user in $runtimeRoot"
     Write-Host 'Miniconda license and terms: https://www.anaconda.com/legal'
     $consent = Read-Host 'Accept the Miniconda license and terms and continue installation? [y/N]'
     if ($consent -notmatch '^[Yy]$') { throw 'Miniconda installation was declined. To use an existing Python 3.11, run setup_scmm.cmd --python "C:\Python311\python.exe".' }
-    Write-Host '[SCMM] Installing Miniconda. Please wait...' -ForegroundColor Cyan
+    Write-Host '[SCMeTA2] Installing Miniconda. Please wait...' -ForegroundColor Cyan
     $process = Start-Process -FilePath $installer -Wait -PassThru -WindowStyle Hidden -ArgumentList "/InstallationType=JustMe /RegisterPython=0 /AddToPath=0 /S /D=$runtimeRoot"
     if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $condaPath)) {
         throw "Miniconda installation failed (exit $($process.ExitCode)). Check the permissions for $runtimeRoot, or install Miniconda manually and rerun setup_scmm.cmd."
@@ -111,7 +111,7 @@ function Find-Python {
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'pyproject.toml'))) {
-    throw 'pyproject.toml is missing. Keep the complete SCMM project next to setup_scmm.cmd.'
+    throw 'pyproject.toml is missing. Keep the complete SCMeTA2 project next to setup_scmm.cmd.'
 }
 $python = @((Join-Path $prefix 'python.exe'), (Join-Path $prefix 'Scripts\python.exe')) |
     Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -127,7 +127,7 @@ if (-not $python) {
         $conda = Find-Conda
         if (-not $conda) { $conda = Install-Miniconda }
     }
-    Write-Host "[SCMM] Creating environment: $prefix" -ForegroundColor Cyan
+    Write-Host "[SCMeTA2] Creating environment: $prefix" -ForegroundColor Cyan
     if ($conda) {
         & $conda create --prefix $prefix --override-channels --channel conda-forge python=3.11 pip -y
         if ($LASTEXITCODE -ne 0) { throw "Conda environment creation failed (exit $LASTEXITCODE)." }
@@ -139,7 +139,7 @@ if (-not $python) {
     }
 }
 & $python -c "import sys,struct; print(sys.version); sys.exit(0 if sys.version_info[:2] == (3,11) and struct.calcsize('P') == 8 else 1)"
-if ($LASTEXITCODE -ne 0) { throw 'SCMM requires 64-bit Python 3.11. Check the environment path above.' }
+if ($LASTEXITCODE -ne 0) { throw 'SCMeTA2 requires 64-bit Python 3.11. Check the environment path above.' }
 
 # Install missing distributions and update incompatible versions.
 $inspect = @'
@@ -167,12 +167,12 @@ $dllDir = Join-Path $prefix 'Library\bin\ThermoRawFileReader'
 $dlls = @('ThermoFisher.CommonCore.Data.dll', 'ThermoFisher.CommonCore.RawFileReader.dll')
 $missingDlls = @($dlls | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dllDir $_)) })
 $rawReady = $packages.pythonnet -and $missingDlls.Count -eq 0
-Write-Host "[SCMM] Python: $python"
-Write-Host "[SCMM] Missing or incompatible packages: $($missing.Count)"
-Write-Host "[SCMM] Optional Thermo RAW reader ready: $rawReady"
+Write-Host "[SCMeTA2] Python: $python"
+Write-Host "[SCMeTA2] Missing or incompatible packages: $($missing.Count)"
+Write-Host "[SCMeTA2] Optional Thermo RAW reader ready: $rawReady"
 if ($checkOnly) {
     if ($missing.Count -gt 0 -or -not $packages.scmm) { throw 'Required packages are missing. Run setup_scmm.cmd to install them.' }
-    Write-Host '[SCMM] Check complete; no packages were installed.' -ForegroundColor Green
+    Write-Host '[SCMeTA2] Check complete; no packages were installed.' -ForegroundColor Green
     exit 0
 }
 
@@ -184,13 +184,13 @@ if (-not $rawReady) {
     if (-not $installRaw) { $installRaw = (Read-Host 'Install the RAW reader and accept the license? [y/N]') -match '^[Yy]' }
 }
 if (-not $rawOnly -and $missing.Count -gt 0) {
-    Write-Host "[SCMM] Installing missing packages: $($missing -join ', ')" -ForegroundColor Cyan
+    Write-Host "[SCMeTA2] Installing missing packages: $($missing -join ', ')" -ForegroundColor Cyan
     & $python -m pip install --only-binary=:all: --no-binary=matplotlib-venn,upsetplot,dynamicTreeCut @missing
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed (exit $LASTEXITCODE). The pip error is shown above." }
 }
 if (-not $rawOnly -and (-not $packages.scmm -or $packages.scmm_version -ne $packages.project_version)) {
     & $python -m pip install --no-deps --editable $projectRoot
-    if ($LASTEXITCODE -ne 0) { throw "SCMM installation failed (exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "SCMeTA2 installation failed (exit $LASTEXITCODE)." }
 }
 if ($installRaw) {
     if (-not $packages.pythonnet) {
@@ -199,7 +199,7 @@ if ($installRaw) {
     }
     New-Item -ItemType Directory -Path $dllDir -Force | Out-Null
     foreach ($dll in $missingDlls) {
-        Write-Host "[SCMM] Downloading $dll"
+        Write-Host "[SCMeTA2] Downloading $dll"
         $destination = Join-Path $dllDir $dll
         $temporary = "$destination.download"
         Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/thermofisherlsms/RawFileReader/main/Libs/Net471/$dll" -OutFile $temporary
@@ -208,7 +208,7 @@ if ($installRaw) {
     & $python -c "from scMM.file.thermo_raw import _load_api; _load_api(); print('Thermo RAW reader ready')"
     if ($LASTEXITCODE -ne 0) { throw 'Thermo RAW reader could not load. Review the traceback above.' }
 }
-& $python -c "import scMM,streamlit; print('SCMM web environment ready')"
+& $python -c "import scMM,streamlit; print('SCMeTA2 web environment ready')"
 if ($LASTEXITCODE -ne 0) { throw 'Final import check failed. Review the Python traceback above.' }
-Write-Host '[SCMM] Setup completed. Start with start_scmm.cmd.' -ForegroundColor Green
+Write-Host '[SCMeTA2] Setup completed. Start with start_scmm.cmd.' -ForegroundColor Green
 exit 0

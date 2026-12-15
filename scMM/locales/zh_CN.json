@@ -731,7 +731,7 @@
     "各聚类轮廓系数": "各聚类轮廓系数",
     "重抽样稳健性": "重抽样稳健性",
     "聚类与参考标签对照": "聚类与参考标签对照",
-    "首次使用需要在 SCMM 的 Python 环境中安装 Palantir。": "首次使用需要在 SCMM 的 Python 环境中安装 Palantir。",
+    "首次使用需要在 SCMeTA2 的 Python 环境中安装 Palantir。": "首次使用需要在 SCMeTA2 的 Python 环境中安装 Palantir。",
     "安装 Palantir 依赖": "安装 Palantir 依赖",
     "Palantir 至少需要五个有效细胞。": "Palantir 至少需要五个有效细胞。",
     "终末细胞（留空自动推断）": "终末细胞（留空自动推断）",

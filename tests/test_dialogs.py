@@ -23,10 +23,10 @@ def test_save_dialog_uses_unicode_default_name_and_selected_directory(monkeypatc
         return SimpleNamespace(stdout="D:\\图像\\PC 40_10.svg")
     monkeypatch.setattr('scMM.file.dialogs.subprocess.run', run)
     monkeypatch.setattr('scMM.file.dialogs.sys.platform', 'win32')
-    result = choose_save_path("SCMM_组别 O'Brien.svg", 'D:\\图像')
+    result = choose_save_path("SCMeTA2_组别 O'Brien.svg", 'D:\\图像')
     assert result == 'D:\\图像\\PC 40_10.svg'
     assert 'SaveFileDialog' in observed['script']
-    assert "SCMM_组别 O''Brien.svg" in observed['script']
+    assert "SCMeTA2_组别 O''Brien.svg" in observed['script']
     assert '$dialog.OverwritePrompt = $true' in observed['script']
 
 

@@ -155,7 +155,7 @@ def prm_dialog(st, annotation, isotope_flags):
             st.info(str(exc))
             return
         _cycle_estimate(st, settings, targets)
-        filename = f"SCMM_PRM_{model}"
+        filename = f"SCMeTA2_PRM_{model}"
         st.caption("将文件包中的靶离子清单导入 Thermo Method Editor，应用采集参数后保存为 .meth。")
         st.download_button("下载 PRM 文件包", payload, filename + ".zip", "application/zip",
                            key="ann_prm_download", on_click="ignore")

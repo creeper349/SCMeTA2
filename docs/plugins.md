@@ -1,6 +1,6 @@
-# SCMM 插件
+# SCMeTA2 插件
 
-展开网页左侧“导入插件”，选择可信的 ZIP 插件包并点击“信任并导入插件”。插件由运行 SCMM 的 Python 执行，可访问该进程能访问的数据和文件。导入的插件在当前网页会话内生效，可在同一面板卸载。
+展开网页左侧“导入插件”，选择可信的 ZIP 插件包并点击“信任并导入插件”。插件由运行 SCMeTA2 的 Python 执行，可访问该进程能访问的数据和文件。导入的插件在当前网页会话内生效，可在同一面板卸载。
 
 ZIP 中放一个顶层 Python 包目录，在其 `__init__.py` 中定义唯一的 `PLUGIN_ID` 和 `register(plugin)`。模块通过相对导入引用包内代码，资源文件可按 `__file__` 定位。
 
@@ -55,4 +55,4 @@ def register(plugin):
 
 ## 批次校正扩展
 
-通过 `plugin.algorithm("batch", "my_method", correct, parameters=controls)` 注册新方法。网页将其列入“预处理与质量控制 → 批次效应校正”。`controls(st, data, key)` 返回方法参数字典。`correct(X, *, obs, batch_key, covariates, **params)` 接收当前层中有效细胞 × 有效特征的浮点矩阵，以及行序对应的细胞元数据，返回尺寸相同的有限数值矩阵。SCMM 负责将校正结果写入新层，并记录输入层、批次字段和参数。
+通过 `plugin.algorithm("batch", "my_method", correct, parameters=controls)` 注册新方法。网页将其列入“预处理与质量控制 → 批次效应校正”。`controls(st, data, key)` 返回方法参数字典。`correct(X, *, obs, batch_key, covariates, **params)` 接收当前层中有效细胞 × 有效特征的浮点矩阵，以及行序对应的细胞元数据，返回尺寸相同的有限数值矩阵。SCMeTA2 负责将校正结果写入新层，并记录输入层、批次字段和参数。

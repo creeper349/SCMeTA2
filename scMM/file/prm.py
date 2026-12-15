@@ -194,7 +194,7 @@ def _compound_label(ion):
     feature = " ".join(str(ion.feature_id).split())
     name = " ".join(ion.name.split())
     label = f"{feature} - {name}" if name else feature
-    return "SCMM " + label if label.startswith(("=", "+", "-", "@")) else label
+    return "SCMeTA2 " + label if label.startswith(("=", "+", "-", "@")) else label
 
 
 def _target_csv(settings, targets):

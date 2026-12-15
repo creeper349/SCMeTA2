@@ -140,7 +140,7 @@ def render_group_sets(st, data, *, key, annotation=None, composition=False):
         _figure_export(st, builder, f"{key}_{kind}", default_title="Venn diagram" if kind == "Venn" else "UpSet plot",
                        context=(result["generation"], top), description=f"{group_key}_{mode}_{'-'.join(selected)}")
         st.dataframe(pd.DataFrame({"组别": membership.columns, "集合大小": membership.sum().to_numpy()}), hide_index=True)
-        st.download_button("下载集合成员 CSV", membership.to_csv().encode("utf-8-sig"), f"SCMM_{key}_membership.csv", key=f"{key}_members_csv")
+        st.download_button("下载集合成员 CSV", membership.to_csv().encode("utf-8-sig"), f"SCMeTA2_{key}_membership.csv", key=f"{key}_members_csv")
         st.dataframe(intersection_counts(membership).head(top), hide_index=True, use_container_width=True)
     if show_composition and not counts.empty:
         percent = st.checkbox("物质种类组成显示百分比", True, key=f"{key}_percent")
@@ -149,5 +149,5 @@ def render_group_sets(st, data, *, key, annotation=None, composition=False):
         _figure_export(st, builder, f"{key}_composition", default_title="Compound class composition",
                        context=(result["generation"], percent), description=f"{group_key}_{'-'.join(selected)}")
         st.dataframe(counts, use_container_width=True)
-        st.download_button("下载分组物质类别 CSV", counts.to_csv().encode("utf-8-sig"), f"SCMM_{key}_categories.csv", key=f"{key}_categories_csv")
+        st.download_button("下载分组物质类别 CSV", counts.to_csv().encode("utf-8-sig"), f"SCMeTA2_{key}_categories.csv", key=f"{key}_categories_csv")
         st.caption("每组按物质名称去重，同一物质的不同类别归属分别计数。")

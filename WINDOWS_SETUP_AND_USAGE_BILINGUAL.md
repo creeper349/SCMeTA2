@@ -1,8 +1,8 @@
-# SCMM Windows 配置与使用指南 / Windows Setup and Usage Guide
+# SCMeTA2 Windows 配置与使用指南 / Windows Setup and Usage Guide
 
-本文档适用于 64 位 Windows 10/11。SCMM 使用项目目录中的 `.scmm-env`（Conda 或 Python venv），网页界面默认运行在 `http://127.0.0.1:8501`。
+本文档适用于 64 位 Windows 10/11。SCMeTA2 使用项目目录中的 `.scmm-env`（Conda 或 Python venv），网页界面默认运行在 `http://127.0.0.1:8501`。
 
-This guide applies to 64-bit Windows 10/11. SCMM uses `.scmm-env` (Conda or Python venv) inside the project directory. The Web GUI runs at `http://127.0.0.1:8501` by default.
+This guide applies to 64-bit Windows 10/11. SCMeTA2 uses `.scmm-env` (Conda or Python venv) inside the project directory. The Web GUI runs at `http://127.0.0.1:8501` by default.
 
 ---
 
@@ -24,9 +24,9 @@ conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/ms
 
 可以直接运行 `setup_scmm.cmd`，缺少 Conda 时，脚本会自动下载官方 Miniconda，校验签名，经用户确认许可条款后安装到 `%LOCALAPPDATA%\SCMM\Miniconda3`。使用已有 64 位 Python 3.11 时，通过 `--python` 指定其路径。
 
-### 2. 自动配置 SCMM
+### 2. 自动配置 SCMeTA2
 
-将 SCMM 完整目录放在本地磁盘中。在资源管理器中双击：
+将 SCMeTA2 完整目录放在本地磁盘中。在资源管理器中双击：
 
 ```text
 setup_scmm.cmd
@@ -35,7 +35,7 @@ setup_scmm.cmd
 也可以在 PowerShell 中运行：
 
 ```powershell
-cd D:\SCMM\SCMM_CODE
+cd D:\SCMeTA2
 .\setup_scmm.cmd
 ```
 
@@ -43,11 +43,11 @@ cd D:\SCMM\SCMM_CODE
 
 1. 复用已有环境，或查找 Conda，缺少时自动下载 Miniconda 并提示确认许可条款。也可使用 `--python` 指定 Python 3.11。
 2. 创建或复用项目目录中的 `.scmm-env`。
-3. 根据 `pyproject.toml` 检查 SCMM 和运行所需的 Python 包。
+3. 根据 `pyproject.toml` 检查 SCMeTA2 和运行所需的 Python 包。
 4. 将所有缺失包合并安装，已安装项目直接跳过。
 5. 询问是否安装 Thermo RAW 直接读取组件。
 
-脚本可以重复运行。更新 SCMM 源码或补充依赖时，再次运行脚本即可。
+脚本可以重复运行。更新 SCMeTA2 源码或补充依赖时，再次运行脚本即可。
 
 所有安装逻辑集中在 `setup_scmm.cmd`。只检查环境可运行 `setup_scmm.cmd --check`；指定 Python 可运行 `setup_scmm.cmd --python "C:\Python311\python.exe"`。安装与启动出错时均保留具体错误和退出码，按键后关闭终端。
 
@@ -62,7 +62,7 @@ Install this component and accept the license above? [y/N]
 - 输入 `y`：安装 `pythonnet` 和 Thermo 官方 RawFileReader 程序集，支持逐帧直接读取 Thermo `.RAW` 文件。
 - 输入 `n` 或直接按 Enter：跳过该组件，mzML 和 mzXML 功能仍可使用。
 
-Thermo 组件安装到 `.scmm-env\Library\bin\ThermoRawFileReader`。组件完整存在时，后续配置会自动跳过。SCMM 的 Thermo RAW 读取过程直接调用官方接口，无需 MSConvert 和中间 mzML 文件。
+Thermo 组件安装到 `.scmm-env\Library\bin\ThermoRawFileReader`。组件完整存在时，后续配置会自动跳过。SCMeTA2 的 Thermo RAW 读取过程直接调用官方接口，无需 MSConvert 和中间 mzML 文件。
 
 ### 4. 启动网页界面
 
@@ -75,7 +75,7 @@ start_scmm.cmd
 或在 PowerShell 中运行：
 
 ```powershell
-cd D:\SCMM\SCMM_CODE
+cd D:\SCMeTA2
 .\start_scmm.cmd
 ```
 
@@ -85,7 +85,7 @@ cd D:\SCMM\SCMM_CODE
 http://127.0.0.1:8501
 ```
 
-关闭启动终端或在终端按 `Ctrl+C` 可以停止 SCMM。
+关闭启动终端或在终端按 `Ctrl+C` 可以停止 SCMeTA2。
 
 ### 5. 网页端基本使用流程
 
@@ -182,9 +182,9 @@ conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/ms
 
 Run `setup_scmm.cmd` directly. When Conda is missing, setup downloads official Miniconda, verifies its signature, and asks you to accept its license before installing it in `%LOCALAPPDATA%\SCMM\Miniconda3`. To use an existing 64-bit Python 3.11, specify its path with `--python`.
 
-### 2. Configure SCMM Automatically
+### 2. Configure SCMeTA2 Automatically
 
-Keep the complete SCMM directory on a local drive. Double-click:
+Keep the complete SCMeTA2 directory on a local drive. Double-click:
 
 ```text
 setup_scmm.cmd
@@ -193,7 +193,7 @@ setup_scmm.cmd
 Alternatively, run it from PowerShell:
 
 ```powershell
-cd D:\SCMM\SCMM_CODE
+cd D:\SCMeTA2
 .\setup_scmm.cmd
 ```
 
@@ -201,11 +201,11 @@ The setup script performs the following operations:
 
 1. Reuses the existing environment or finds Conda. When Conda is missing, downloads Miniconda and requests license acceptance. Alternatively, uses Python 3.11 specified with `--python`.
 2. Creates or reuses `.scmm-env` in the project directory.
-3. Reads `pyproject.toml` and checks SCMM and its runtime Python distributions.
+3. Reads `pyproject.toml` and checks SCMeTA2 and its runtime Python distributions.
 4. Installs the missing packages in one operation and skips installed packages.
 5. Asks whether to install the Thermo RAW direct-reader component.
 
-The script is safe to run again after updating SCMM or when additional dependencies are required.
+The script is safe to run again after updating SCMeTA2 or when additional dependencies are required.
 
 All installation logic is contained in `setup_scmm.cmd`. Use `setup_scmm.cmd --check` for a read-only check, or `setup_scmm.cmd --python "C:\Python311\python.exe"` to select Python. Setup and startup failures display the error and exit code, and keep the terminal open until a key is pressed.
 
@@ -233,7 +233,7 @@ start_scmm.cmd
 Or run:
 
 ```powershell
-cd D:\SCMM\SCMM_CODE
+cd D:\SCMeTA2
 .\start_scmm.cmd
 ```
 
@@ -243,7 +243,7 @@ The browser opens:
 http://127.0.0.1:8501
 ```
 
-Close the launcher terminal or press `Ctrl+C` in that terminal to stop SCMM.
+Close the launcher terminal or press `Ctrl+C` in that terminal to stop SCMeTA2.
 
 ### 5. Basic Web Workflow
 

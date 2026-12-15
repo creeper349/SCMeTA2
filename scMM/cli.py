@@ -91,7 +91,7 @@ def _inspect(args):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="scmm",
-        description="CyESI single-cell mass-spectrometry processing",
+        description="SCMeTA2 · CyESI single-cell mass-spectrometry processing",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

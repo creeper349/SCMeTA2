@@ -297,7 +297,7 @@ button:hover { background: var(--header); }
     const url = URL.createObjectURL(new Blob([xml], {type: 'image/svg+xml;charset=utf-8'}));
     const link = document.createElement('a');
     link.href = url;
-    link.download = (data.title || 'SCMM workflow').replace(/[<>:"/\\|?*]/g, '_').trim() + '.svg';
+    link.download = (data.title || 'SCMeTA2 workflow').replace(/[<>:"/\\|?*]/g, '_').trim() + '.svg';
     document.body.append(link);
     link.click();
     link.remove();

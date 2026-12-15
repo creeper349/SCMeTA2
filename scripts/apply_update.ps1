@@ -9,7 +9,7 @@ $targetRoot = [IO.Path]::GetFullPath($Target).TrimEnd('\')
 $prefix = $targetRoot + [IO.Path]::DirectorySeparatorChar
 if (-not (Test-Path -LiteralPath (Join-Path $targetRoot 'pyproject.toml')) -or
     -not (Test-Path -LiteralPath (Join-Path $targetRoot 'scMM\webapp.py'))) {
-    throw 'Extract this patch into the existing SCMM software folder and run its apply_patch CMD file there.'
+    throw 'Extract this patch into the existing SCMeTA2 software folder and run its apply_patch CMD file there.'
 }
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') | ConvertFrom-Json
 $project = [IO.File]::ReadAllText((Join-Path $targetRoot 'pyproject.toml'))
@@ -17,7 +17,7 @@ $versionMatch = [regex]::Match($project, '(?m)^version\s*=\s*"([^"]+)"')
 $version = $versionMatch.Groups[1].Value
 if ($version -ne $manifest.source_version -and $version -ne $manifest.target_version) {
     $sourceLabel = if ($manifest.source_label) { $manifest.source_label } else { $manifest.source_version }
-    throw "This patch is for SCMM $sourceLabel. Detected package version: $version"
+    throw "This patch is for SCMeTA2 $sourceLabel. Detected package version: $version"
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $PSScriptRoot 'payload.zip'))
@@ -33,7 +33,7 @@ try {
     }
 } finally { $archive.Dispose() }
 if ($VerifyOnly) {
-    Write-Host "[SCMM] Patch verified: $version -> $($manifest.target_version). $($manifest.files.Count) files."
+    Write-Host "[SCMeTA2] Patch verified: $version -> $($manifest.target_version). $($manifest.files.Count) files."
     exit 0
 }
 $backup = Join-Path $targetRoot ('.scmm-update-backups\' + [DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))
@@ -78,9 +78,9 @@ try {
     }
     throw
 }
-Write-Host "[SCMM] Program files updated. Previous program and settings: $backup" -ForegroundColor Green
+Write-Host "[SCMeTA2] Program files updated. Previous program and settings: $backup" -ForegroundColor Green
 if ($SkipSetup) {
-    Write-Host '[SCMM] Dependency setup skipped. Run setup_scmm.cmd before launching.' -ForegroundColor Yellow
+    Write-Host '[SCMeTA2] Dependency setup skipped. Run setup_scmm.cmd before launching.' -ForegroundColor Yellow
     exit 0
 }
 $setupArguments = @('--no-pause')
@@ -89,5 +89,5 @@ if ($PythonPath) { $setupArguments += @('--python', $PythonPath) }
 if ($LASTEXITCODE -ne 0) {
     throw 'Program files are updated; environment setup needs attention. Read the error above, then rerun setup_scmm.cmd.'
 }
-Write-Host '[SCMM] Update complete. Start with start_scmm.cmd.' -ForegroundColor Green
+Write-Host '[SCMeTA2] Update complete. Start with start_scmm.cmd.' -ForegroundColor Green
 exit 0

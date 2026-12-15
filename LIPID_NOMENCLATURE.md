@@ -1,6 +1,6 @@
 # 单细胞直接进样脂质总组成报告
 
-SCMM 对规则脂质采用 LIPID MAPS **species / sum composition** 层级：类别、总碳数、总双键当量（DBE）、附加氧数，以及固定同位素等信息。DBE 可包含碳碳双键、环、羰基和三键贡献。复杂色素、天然产物、各种复杂衍生物及小分子代谢物逐一保留原始名称。
+SCMeTA2 对规则脂质采用 LIPID MAPS **species / sum composition** 层级：类别、总碳数、总双键当量（DBE）、附加氧数，以及固定同位素等信息。DBE 可包含碳碳双键、环、羰基和三键贡献。复杂色素、天然产物、各种复杂衍生物及小分子代谢物逐一保留原始名称。
 
 规则依据：[LIPID MAPS 层级](https://www.lipidmaps.org/lipid_nomenclature/rules/hierarchy)、[通用命名规则](https://www.lipidmaps.org/lipid_nomenclature/rules/general)。
 
@@ -18,7 +18,7 @@ MGF 名称中携带的 LM_ID，例如 `Maresin 1 (LMFA04050001)`，会连接同�
 
 ## 总组成规则与示例
 
-| 类型 | 库名称示例 | SCMM 报告名称 |
+| 类型 | 库名称示例 | SCMeTA2 报告名称 |
 |---|---|---|
 | sn / 链长 / 双键位置异构 | PC 16:0/18:1(9Z)、PC 18:1(9E)/16:0、PC 18:0/16:1 | PC 34:1 |
 | 三酰甘油 | TG(16:0/18:1/18:2) | TG 52:3 |

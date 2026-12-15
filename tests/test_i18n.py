@@ -34,6 +34,7 @@ render_app()
 '''
     app = AppTest.from_string(script, default_timeout=30).run()
     assert not app.exception
+    assert any("SCMeTA2 CyESI Workbench" in w.value for w in app.sidebar.markdown)
     mode = next(w for w in app.radio if w.label == '输入模式')
     mode.set_value(mode.options[1]).run()
     app.selectbox(key="workflow_selected").set_value("features").run()
@@ -42,6 +43,7 @@ render_app()
     ppm.set_value(18.).run()
     app.selectbox(key='ui_language').set_value('en').run()
     assert not app.exception
+    assert any("SCMeTA2 CyESI Workbench" in w.value for w in app.sidebar.markdown)
     assert any('Data import' in w.value for w in app.header)
     assert app.number_input(key=key).value == 18.
     assert next(w for w in app.radio if w.key == mode.key).value == '处理单个 mzML / mzXML / RAW 文件'

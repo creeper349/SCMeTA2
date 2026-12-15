@@ -1,4 +1,4 @@
-"""Interactive WGCNA diagnostics with SCMM's Matplotlib export."""
+"""Interactive WGCNA diagnostics with SCMeTA2's Matplotlib export."""
 
 from functools import lru_cache
 

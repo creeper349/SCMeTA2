@@ -244,7 +244,7 @@ def _results(st, data, terminal):
     exports, prm = st.columns(2)
     if exports.button("导出注释表格"):
         st.download_button("下载注释表格 CSV", export_annotations(table).to_csv(index=False).encode("utf-8-sig"),
-                           "scmm_annotations.csv", "text/csv", on_click="ignore")
+                           "SCMeTA2_annotations.csv", "text/csv", on_click="ignore")
     if prm.button("导出 PRM 方法", key="ann_prm_open") and row_id not in table.index:
         from scMM.prm_ui import prm_dialog
 

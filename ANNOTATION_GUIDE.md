@@ -1,6 +1,6 @@
-# SCMM 物质注释 / Compound annotation
+# SCMeTA2 物质注释 / Compound annotation
 
-启动网页后，在左侧选择“物质注释”。该页面复用已有 Python 环境；Thermo RAW 文件沿用安装脚本提供的官方 RawFileReader 插件。已经安装 SCMM 的电脑可覆盖更新源码，运行一次 `setup_scmm.cmd`，补齐所缺的 `pygoslin`、Excel 读取包及集合图所需的 `matplotlib-venn`、`upsetplot`，再使用原来的 `start_scmm.cmd` 启动。当前开发环境已安装这些依赖。
+启动网页后，在左侧选择“物质注释”。该页面复用已有 Python 环境；Thermo RAW 文件沿用安装脚本提供的官方 RawFileReader 插件。已经安装 SCMeTA2 的电脑可覆盖更新源码，运行一次 `setup_scmm.cmd`，补齐所缺的 `pygoslin`、Excel 读取包及集合图所需的 `matplotlib-venn`、`upsetplot`，再使用原来的 `start_scmm.cmd` 启动。当前开发环境已安装这些依赖。
 
 ## 操作流程
 

@@ -22,7 +22,7 @@
     "data.upload_h5ad": {"default": null, "help": "从浏览器上传 H5AD；上传文件优先于本机路径。"},
     "data.reference_mz": {"default": "734.5929", "help": "用于识别细胞事件的参考离子 m/z。多个值可用逗号、分号、空格或换行分隔。"},
     "data.reference_mode": {"default": "union", "help": "可要求所有参考离子同时满足检出阈值，也可在任一参考离子满足阈值时判定为细胞。"},
-    "data.output_path": {"default": "results/scmm_result.h5ad", "help": "默认与第一个质谱文件同目录、同名，扩展名为 .h5ad。未选择质谱文件时使用备用路径。"},
+    "data.output_path": {"default": "results/SCMeTA2_result.h5ad", "help": "默认与第一个质谱文件同目录、同名，扩展名为 .h5ad。未选择质谱文件时使用备用路径。"},
     "association.hexbin_grid": {"default": 35, "help": "数值越大，六边形越小，每个网格中的细胞计数越具体。"},
     "association.contour_grid": {"default": 35, "help": "先把观测汇总到二维网格，再进行密度平滑。网格越细，同一带宽对应的坐标范围越小。"},
     "association.contour_bandwidth": {"default": 1.2, "help": "高斯平滑的标准差，以网格为单位。数值越大，等高线越平滑。"},

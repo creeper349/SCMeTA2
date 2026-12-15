@@ -82,9 +82,9 @@ def choose_data_paths():
 
 
 def choose_save_path(default_filename, initial_directory=None):
-    """Choose a figure or dataset destination on the computer hosting SCMM."""
+    """Choose a figure or dataset destination on the computer hosting SCMeTA2."""
     extension = Path(default_filename).suffix.lstrip(".").lower()
-    title = "Save SCMM dataset" if extension == "h5ad" else "Save SCMM figure"
+    title = "Save SCMeTA2 dataset" if extension == "h5ad" else "Save SCMeTA2 figure"
     file_label = "H5AD dataset" if extension == "h5ad" else f"{extension.upper()} image"
     if sys.platform == "win32":
         filename = str(default_filename).replace("'", "''")

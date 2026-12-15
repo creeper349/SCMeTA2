@@ -147,7 +147,7 @@ def load_model(content):
         raise ValueError("Unsupported model components: " + ", ".join(sorted(unknown - allowed)))
     bundle = loads(content, trusted=list(unknown))
     if not isinstance(bundle, dict) or bundle.get("format") != "scmm-classifier-1":
-        raise ValueError("Select an SCMM fitted classifier.")
+        raise ValueError("Select an SCMeTA2 fitted classifier.")
     return bundle
 
 

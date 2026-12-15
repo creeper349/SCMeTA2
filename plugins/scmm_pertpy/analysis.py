@@ -1,4 +1,4 @@
-"""Prepare active SCMM cells for condition- and cell-level analyses."""
+"""Prepare active SCMeTA2 cells for condition- and cell-level analyses."""
 
 import numpy as np
 import pandas as pd

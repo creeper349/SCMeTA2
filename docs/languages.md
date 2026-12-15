@@ -21,4 +21,4 @@
 
 Select Simplified Chinese or English under **Language / 语言** in the sidebar. Interface text is loaded locally. Sample names, group names, compound annotations and stored values retain their original content.
 
-To add a language, copy an existing JSON pack from `scMM/locales`, set a unique `code` and display `name`, and translate the values in `messages`. Preserve the source keys, numbered placeholders and Markdown formatting. Put the pack in `scMM/locales` or in the directory specified by `SCMM_LANGUAGE_DIR`, then restart SCMM. External packs take precedence for matching language codes. Missing translations use the source text.
+To add a language, copy an existing JSON pack from `scMM/locales`, set a unique `code` and display `name`, and translate the values in `messages`. Preserve the source keys, numbered placeholders and Markdown formatting. Put the pack in `scMM/locales` or in the directory specified by `SCMM_LANGUAGE_DIR`, then restart SCMeTA2. External packs take precedence for matching language codes. Missing translations use the source text.

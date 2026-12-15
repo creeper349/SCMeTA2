@@ -1,6 +1,6 @@
-# SCMM-GUI 安装与启动说明（Windows）
+# SCMeTA2 安装与启动说明（Windows）
 
-本发行包是 Python 源码版，不含、也不编译独立 EXE。安装完成后通过本机浏览器使用 SCMM-GUI。
+本发行包是 Python 源码版，不含、也不编译独立 EXE。安装完成后通过本机浏览器使用 SCMeTA2-GUI。
 
 ## 1. 系统要求
 
@@ -32,7 +32,7 @@ python --version
 将 ZIP 完整解压到普通目录，例如：
 
 ```text
-D:\SCMM-GUI
+D:\SCMeTA2-GUI
 ```
 
 不要直接在 ZIP 预览窗口中运行脚本，也不要放在需要管理员权限的 `Program Files` 目录。
@@ -45,7 +45,7 @@ D:\SCMM-GUI
 install_with_python.cmd
 ```
 
-脚本会在发行目录内创建 `.scmm-env`，并安装 SCMM、Streamlit、pyOpenMS、scikit-learn、SHAP、Leiden/Louvain 等依赖。根据网速通常需要数分钟。安装不需要管理员权限。
+脚本会在发行目录内创建 `.scmm-env`，并安装 SCMeTA2、Streamlit、pyOpenMS、scikit-learn、SHAP、Leiden/Louvain 等依赖。根据网速通常需要数分钟。安装不需要管理员权限。
 
 如双击失败，可在该目录打开 PowerShell，执行：
 
@@ -93,7 +93,7 @@ start_scmm.cmd
 scMM\config\defaults.json
 ```
 
-关闭 SCMM-GUI 后用 UTF-8 文本编辑器修改：
+关闭 SCMeTA2-GUI 后用 UTF-8 文本编辑器修改：
 
 - `default`：控件初始值；
 - `help`：光标悬停参数名旁帮助图标时显示的说明。
@@ -103,15 +103,15 @@ scMM\config\defaults.json
 ## 6. 更新、重装和卸载
 
 - 更新源码后，再运行一次 `install_with_python.cmd` 或 `setup_scmm.cmd` 更新依赖；
-- 环境损坏时，关闭 SCMM，删除发行目录中的 `.scmm-env`，再重新安装；
-- 卸载时直接删除整个 SCMM-GUI 目录；
+- 环境损坏时，关闭 SCMeTA2，删除发行目录中的 `.scmm-env`，再重新安装；
+- 卸载时直接删除整个 SCMeTA2-GUI 目录；
 - 单独安装的 Miniconda/Python 可继续供其它项目使用。
 
-### 已经安装过 SCMM 的电脑如何使用新版本
+### 已经安装过 SCMeTA2 的电脑如何使用新版本
 
-1. 关闭旧版 SCMM-GUI，并备份旧目录中的 `results` 和修改过的 `scMM\config\defaults.json`。
-2. 解压新版本，把新版本文件覆盖到原 SCMM-GUI 目录；保留原目录中的 `.scmm-env`，无需重新下载整个 Python 环境。
-3. 如果原来通过 `install_with_python.cmd` 安装，重新运行一次该脚本；如果原来通过 `setup_scmm.cmd`/Miniconda 安装，重新运行一次 `setup_scmm.cmd`。脚本会把现有环境中的 SCMM 指向新源码并补齐新增依赖。
+1. 关闭旧版 SCMeTA2-GUI，并备份旧目录中的 `results` 和修改过的 `scMM\config\defaults.json`。
+2. 解压新版本，把新版本文件覆盖到原 SCMeTA2-GUI 目录；保留原目录中的 `.scmm-env`，无需重新下载整个 Python 环境。
+3. 如果原来通过 `install_with_python.cmd` 安装，重新运行一次该脚本；如果原来通过 `setup_scmm.cmd`/Miniconda 安装，重新运行一次 `setup_scmm.cmd`。脚本会把现有环境中的 SCMeTA2 指向新源码并补齐新增依赖。
 4. 双击 `start_scmm.cmd` 启动新版。
 
 `.scmm-env\Scripts\python.exe` 表示 Python venv，`.scmm-env\python.exe` 表示 Conda 环境；两者都使用 `setup_scmm.cmd` 配置。换电脑时，在新目录运行配置脚本创建环境即可。
@@ -128,7 +128,7 @@ scMM\config\defaults.json
 
 ### 8501 端口已被占用
 
-先关闭旧的 SCMM/Streamlit 终端；或执行：
+先关闭旧的 SCMeTA2/Streamlit 终端；或执行：
 
 ```powershell
 .\.scmm-env\Scripts\python.exe -m streamlit run .\scMM\webapp.py --server.port 8502

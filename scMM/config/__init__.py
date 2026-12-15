@@ -1,1 +1,1 @@
-"""Packaged configuration resources for the SCMM web interface."""
+"""Packaged configuration resources for the SCMeTA2 web interface."""

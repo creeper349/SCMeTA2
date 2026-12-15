@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 
+_WORKBENCH_TITLE = "SCMeTA2 CyESI Workbench"
 _BUILTIN_UI_CONFIG = Path(__file__).with_name("config") / "defaults.json"
 
 
@@ -88,7 +89,7 @@ def _state(st):
     preview_default, _ = _parameter("preview.file", "")
     defaults = {
         "data": None,
-        "logs": [f"[{_now()}] SCMM web workbench ready"],
+        "logs": [f"[{_now()}] SCMeTA2 web workbench ready"],
         "tasks": [],
         "result_table": pd.DataFrame(),
         "supervised": None,
@@ -439,7 +440,7 @@ def _h5ad_save_controls(st, data, *, sidebar=False):
     if not sidebar and target.button("另存为 H5AD", key="results_save_h5ad_as"):
         from scMM.file.dialogs import choose_save_path
         try:
-            destination = choose_save_path(Path(path).name if path else "scmm_result.h5ad",
+            destination = choose_save_path(Path(path).name if path else "SCMeTA2_result.h5ad",
                                            Path(path).parent if path else None)
         except Exception as exc:
             st.error(f"无法打开保存对话框：{exc}")
@@ -574,7 +575,7 @@ def _image_filename(key, file_format, *, figure=None, title=""):
     name = html.unescape(re.sub(r"<[^>]*>", "", "_".join(parts)))
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     name = re.sub(r"\s+", " ", name).strip(" ._")[:140].rstrip(" ._")
-    return f"SCMM_{name}.{file_format}"
+    return f"SCMeTA2_{name}.{file_format}"
 
 
 def _save_image(st, payload, default_filename):
@@ -1017,7 +1018,7 @@ def page_data():
     st.subheader("结果输出")
     from scMM.file.acquisition import resolve_ms_files
 
-    fallback, output_help = _parameter("data.output_path", "results/scmm_result.h5ad")
+    fallback, output_help = _parameter("data.output_path", "results/SCMeTA2_result.h5ad")
     sources = resolve_ms_files(crop_paths if batch else crop_paths[:1])
     output_default = str(sources[0].with_suffix(".h5ad") if sources else Path(fallback).expanduser().resolve())
     state = st.session_state
@@ -2127,7 +2128,7 @@ def _render_differential_plots(st, data):
                                 "FC": st.column_config.NumberColumn("FC (A/B)", format="%.4g"),
                                 "FDR": st.column_config.NumberColumn("FDR", format="%.4g")})
     st.download_button("下载非靶向差异分析明细 CSV", summary.to_csv(index=False).encode("utf-8-sig"),
-                       "scmm_untargeted_differential.csv", "text/csv", key="untargeted_summary_csv")
+                       "SCMeTA2_untargeted_differential.csv", "text/csv", key="untargeted_summary_csv")
     current = st.session_state.result_table
     if current is not None and "log2_fold_change" in current and "cluster" not in current:
         st.session_state.result_table = summary
@@ -2656,7 +2657,7 @@ def _correlation_distribution_ui(st, data):
     _plotly_with_export(st, figure, "correlation_distribution", render=False)
     st.caption("点击点可切换名称标注，Shift＋点击可多选，也可在上方指定特征。背景及百分比表示正、负相关特征的占比。")
     st.download_button("下载逐特征相关系数 CSV", result.to_csv(index=False).encode("utf-8-sig"),
-                       "SCMM_feature_correlations.csv", "text/csv", key="corr_csv")
+                       "SCMeTA2_feature_correlations.csv", "text/csv", key="corr_csv")
 
 
 def _association_ui(st, data):
@@ -3134,7 +3135,7 @@ def page_results():
     result = st.session_state.result_table
     if result is not None and not result.empty:
         st.dataframe(result, use_container_width=True, height=480)
-        st.download_button("下载分析结果 CSV", result.to_csv(index=True).encode("utf-8-sig"), "scmm_analysis_result.csv", "text/csv")
+        st.download_button("下载分析结果 CSV", result.to_csv(index=True).encode("utf-8-sig"), "SCMeTA2_analysis_result.csv", "text/csv")
     else:
         st.info("尚无统计或模型结果。")
     plugin_ui.sections(st, "results", "table")
@@ -3147,14 +3148,14 @@ def page_results():
             on_success=lambda result: st.session_state.update(h5ad_download=(id(data), result)))
     h5ad_download = st.session_state.get("h5ad_download")
     if h5ad_download and h5ad_download[0] == id(data):
-        a.download_button("下载已生成的 H5AD", h5ad_download[1], "scmm_result.h5ad", "application/octet-stream", on_click="ignore", use_container_width=True)
+        a.download_button("下载已生成的 H5AD", h5ad_download[1], "SCMeTA2_result.h5ad", "application/octet-stream", on_click="ignore", use_container_width=True)
     if b.button("生成 CSV 下载包", use_container_width=True):
         _execute(st, _terminal(st), "生成 CSV 下载包", lambda progress: (
             progress(.1, "生成数据表格"), _csv_zip(data))[1],
             on_success=lambda result: st.session_state.update(csv_download=(id(data), result)))
     csv_download = st.session_state.get("csv_download")
     if csv_download and csv_download[0] == id(data):
-        b.download_button("下载数据表格", csv_download[1], "scmm_tables.zip", "application/zip", on_click="ignore", use_container_width=True)
+        b.download_button("下载数据表格", csv_download[1], "SCMeTA2_tables.zip", "application/zip", on_click="ignore", use_container_width=True)
 
     plugin_ui.sections(st, "results", "export")
 
@@ -3185,7 +3186,7 @@ def render_app():
     from scMM.i18n import localize
     st = localize(streamlit)
 
-    st.set_page_config(page_title="SCMM CyESI Workbench", page_icon="🧬", layout="wide")
+    st.set_page_config(page_title=_WORKBENCH_TITLE, page_icon="🧬", layout="wide")
     _state(st)
     st.session_state.workflow_background_monitor = True
     from scMM.i18n import language_selector
@@ -3206,7 +3207,7 @@ def render_app():
     plugin_ui.controls(st)
     builtin_pages = {page.url_path: page_id for page, page_id in zip(pages, PAGE_IDS)}
     navigation = st.navigation([*pages, *plugin_ui.pages(st)], position="sidebar", expanded=True)
-    st.sidebar.markdown("**SCMM CyESI Workbench**")
+    st.sidebar.markdown(f"**{_WORKBENCH_TITLE}**")
     if st.session_state.get("background_job") is not None:
         st.header("任务正在运行")
         st.caption("任务正在进行。可在左侧选择接下来查看的页面。")

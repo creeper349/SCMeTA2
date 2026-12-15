@@ -194,7 +194,7 @@ def _split_legacy_reference(graph, node, masses):
 def read_workflow(graph, *, reference_mz=None):
     """Validate the saved structure, allowing incomplete connections while editing."""
     if not isinstance(graph, dict) or graph.get("format") != "scmm-workflow" or graph.get("version") != 1:
-        raise ValueError("Unsupported SCMM workflow file or version.")
+        raise ValueError("Unsupported SCMeTA2 workflow file or version.")
     if not isinstance(graph.get("name"), str) or not isinstance(graph.get("nodes"), list) or not isinstance(graph.get("connections"), list):
         raise ValueError("A workflow must include a name, nodes and connections.")
     _check_parameters(graph.get("parameters", {}), COMMON_PARAMETERS)
@@ -435,7 +435,7 @@ def resolve_node_settings(graph, defaults):
 
 def apply_parameters(graph, profile):
     if not isinstance(profile, dict) or profile.get("format") != "scmm-parameters" or profile.get("version") != 1:
-        raise ValueError("Unsupported SCMM parameter file or version.")
+        raise ValueError("Unsupported SCMeTA2 parameter file or version.")
     common = profile.get("parameters", {})
     _check_parameters(common, COMMON_PARAMETERS)
     graph = deepcopy(graph)

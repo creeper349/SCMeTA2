@@ -460,7 +460,7 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
     name_key = f"workflow_name_{state.workflow_generation}"
 
     def rename():
-        state.workflow_graph = {**state.workflow_graph, "name": state[name_key].strip() or "SCMM"}
+        state.workflow_graph = {**state.workflow_graph, "name": state[name_key].strip() or "SCMeTA2"}
 
     name_column.text_input("流程名称", value=tr(graph["name"]), key=name_key, on_change=rename)
     method_panel = methods_column.popover("模板与方法文件", width="stretch")
@@ -560,8 +560,8 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
 
     downloads = method_panel.columns(2)
     method = _reusable_workflow(graph, state.get("workflow_auto_acquisition", {}))
-    downloads[0].download_button("保存流程", config_json(method), "method.scmm-workflow.json", "application/json", key="workflow_save")
-    downloads[1].download_button("保存参数", config_json(parameters_file(graph, {})), "method.scmm-params.json", "application/json", key="workflow_save_params")
+    downloads[0].download_button("保存流程", config_json(method), "method.SCMeTA2-workflow.json", "application/json", key="workflow_save")
+    downloads[1].download_button("保存参数", config_json(parameters_file(graph, {})), "method.SCMeTA2-params.json", "application/json", key="workflow_save_params")
     references = [node["parameters"]["reference_mz"] for node in graph["nodes"] if node["kind"] == "reference_mz"]
     state.extraction_reference = (_text(references) if references else
                                   next((_text(node["parameters"]["reference_mz"]) for node in graph["nodes"]

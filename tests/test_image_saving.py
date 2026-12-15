@@ -11,7 +11,7 @@ from scMM.webapp import _image_filename, _save_image
 def test_content_filename_covers_embedding_and_spectrum():
     embedding = go.Figure()
     embedding.update_layout(meta={'scmm_color_label':'group'})
-    assert _image_filename('embedding_X_umap','svg',figure=embedding) == 'SCMM_UMAP降维图_group.svg'
+    assert _image_filename('embedding_X_umap','svg',figure=embedding) == 'SCMeTA2_UMAP降维图_group.svg'
     spectrum = go.Figure()
     spectrum.update_layout(title='PC 40:10 · 826.53810')
     name = _image_filename('msms_mirror','png',figure=spectrum)
@@ -58,7 +58,7 @@ _plotly_with_export(st,figure,'qc_histogram')
     app.button(key='qc_histogram_export_open').click()
     app.button(key='qc_histogram_download').click().run()
     assert not app.exception
-    assert requested == ['SCMM_质控分布图_QC total intensity.svg']
+    assert requested == ['SCMeTA2_质控分布图_QC total intensity.svg']
     assert destination.read_bytes() == app.session_state['qc_histogram_matplotlib_preview']['payload']
     assert b'<text' in destination.read_bytes()
     assert app.session_state['image_save_directory'] == str(tmp_path)

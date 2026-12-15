@@ -1,4 +1,4 @@
-"""Memory-bounded batch entry points for scMM raw-MS processing.
+"""Memory-bounded batch entry points for SCMeTA2 raw-MS processing.
 
 The current batch architecture builds one shared feature axis, then processes raw
 files strictly one at a time and concatenates only cell-level results.  The

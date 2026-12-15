@@ -1,4 +1,4 @@
-"""External Palantir plugin entry point for SCMM."""
+"""External Palantir plugin entry point for SCMeTA2."""
 
 from .panel import render
 

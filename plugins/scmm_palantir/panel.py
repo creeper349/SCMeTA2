@@ -17,7 +17,7 @@ def render(context):
         import subprocess
         import sys
 
-        st.info("首次使用需要在 SCMM 的 Python 环境中安装 Palantir。")
+        st.info("首次使用需要在 SCMeTA2 的 Python 环境中安装 Palantir。")
         if not st.button("安装 Palantir 依赖", key=f"{key}_install"):
             return
 

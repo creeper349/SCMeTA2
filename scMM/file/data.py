@@ -154,7 +154,7 @@ class CyESIData(AnnData):
 
     @classmethod
     def read(cls, path):
-        """Read a processed SCMM H5AD file."""
+        """Read a processed SCMeTA2 H5AD file."""
         adata = read_h5ad(path)
         result = cls(
             X=adata.X,

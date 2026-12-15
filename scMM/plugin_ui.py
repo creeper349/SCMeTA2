@@ -1,4 +1,4 @@
-"""Streamlit integration for the SCMM plugin registry."""
+"""Streamlit integration for the SCMeTA2 plugin registry."""
 
 from dataclasses import dataclass
 from functools import partial

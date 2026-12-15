@@ -22,7 +22,7 @@ def _safe_method(method, fallback):
 def configure_windows_threadpools():
     """Protect sklearn from broken optional BLAS/OpenMP controller DLLs.
 
-    Scientific wheels used by SCMM are OpenBLAS based. Some Conda builds of
+    Scientific wheels used by SCMeTA2 are OpenBLAS based. Some Conda builds of
     optional packages can additionally load an unused MKL runtime whose thread
     query function raises Windows error 0xc06d007f. threadpoolctl probes every
     loaded runtime before many sklearn operations, so one broken optional DLL
