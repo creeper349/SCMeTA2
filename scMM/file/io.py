@@ -97,6 +97,12 @@ def build_orbitrap_grid(
     if points_per_fwhm <= 0:
         raise ValueError("points_per_fwhm must be positive.")
 
+    from ._resample import make_grid
+
+    fast_grid = make_grid(mz_min, mz_max, resolution_200, points_per_fwhm)
+    if fast_grid is not None:
+        return fast_grid
+
     grid = [mz_min]
     mz = mz_min
     while mz < mz_max:
@@ -127,7 +133,10 @@ def _prepare_sorted_unique_peaks(mz: np.ndarray, inten: np.ndarray):
     if mz.size == 0:
         return mz, inten
 
-    if np.any(np.diff(mz) < 0):
+    delta = np.diff(mz)
+    if np.all(delta > 0):
+        return mz, inten
+    if np.any(delta < 0):
         order = np.argsort(mz)
         mz = mz[order]
         inten = inten[order]
@@ -169,11 +178,18 @@ def sum_spec(
     step = max(total // 100, 1)
     workers = worker_count(parallel_workers)
 
+    from ._resample import add_spectrum
+
     def accumulate(selected):
         acc = np.zeros_like(mz_grid, dtype=np.float64)
         total_spectra = 0
         for frame_id, spec in selected:
             mz, inten = spec.get_peaks()
+            if zero_outside and lockmass_factors is None:
+                accepted = add_spectrum(mz_grid, mz, inten, acc)
+                if accepted >= 0:
+                    total_spectra += accepted
+                    continue
             mz, inten = _prepare_sorted_unique_peaks(mz, inten)
 
             if mz.size == 0:
@@ -362,6 +378,18 @@ def extract_peaks(
     if match_ranges is not None:
         positions = _targeted_peak_positions(mz, intensity, peak_idx, match_ranges, resolution_200,
                                             window_fwhm_factor)
+        # Large profile EICs repeat this calculation for every scan. One-off
+        # summed spectra and tiny reference lists avoid the optional JIT cost.
+        if (method == "centroid" and len(positions) >= 32
+                and mz_dtype == np.float64 and mz.dtype == np.float64
+                and centroid_intensity_mode in ("apex", "sum")):
+            from ._centroid_fast import targeted_centroids
+            result = targeted_centroids(
+                mz, intensity, peak_idx, positions, resolution_200, window_fwhm_factor,
+                orbitrap_fwhm_at_mz, centroid_intensity_mode, intensity_dtype,
+            )
+            if result is not None:
+                return result
 
     for peak_number in positions:
         i = peak_idx[peak_number]

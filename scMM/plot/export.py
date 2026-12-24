@@ -1,6 +1,7 @@
 """Matplotlib rendering of the workbench's Plotly figures."""
 
 import io
+from html import unescape
 import re
 import textwrap
 
@@ -276,7 +277,16 @@ def render_figure(figure, *, file_format="svg", width=8, height=6, dpi=300,
                             ha="center", va="bottom", fontsize=label_size)
                 elif xref == pair[0] and yref == pair[1]:
                     xx = categories[pair].index(str(annotation.x)) if str(annotation.x) in categories[pair] else annotation.x
-                    ax.annotate(clean(annotation.text), (xx, annotation.y), ha="center", fontsize=label_size)
+                    if annotation.name in {"scmm_peak_label", "scmm_selected_mass"}:
+                        focus = annotation.name == "scmm_selected_mass"
+                        box = (dict(boxstyle="round,pad=.25", facecolor="#fff4f9", edgecolor="#d985ae",
+                                    linewidth=.7) if focus else None)
+                        ax.annotate(unescape(clean(annotation.text)), (xx, annotation.y),
+                                    ha=annotation.xanchor or "center", va=annotation.yanchor or "bottom",
+                                    fontsize=label_size if focus else label_size * .85, bbox=box,
+                                    color=annotation.font.color or "#202B34", parse_math=False)
+                    else:
+                        ax.annotate(clean(annotation.text), (xx, annotation.y), ha="center", fontsize=label_size)
             elif xref == "paper" and yref == "paper":
                 candidates = [(pair, domain) for pair, domain in domains.items()
                               if abs(annotation.x - sum(domain[0]) / 2) < .03
@@ -293,8 +303,13 @@ def render_figure(figure, *, file_format="svg", width=8, height=6, dpi=300,
                 continue
             for pair, ax in axes.items():
                 xref, yref = shape.xref or "x", shape.yref or "y"
-                if xref == pair[0] and yref == pair[1] + " domain" and shape.x0 == shape.x1:
-                    ax.axvline(shape.x0, color="#666666", linestyle="--", linewidth=line_width)
+                if shape.name == "scmm_peak_leader" and (xref, yref) == pair:
+                    ax.plot([shape.x0, shape.x1], [shape.y0, shape.y1], color=shape.line.color,
+                            linewidth=.55, zorder=1)
+                elif xref == pair[0] and yref == pair[1] + " domain" and shape.x0 == shape.x1:
+                    focus = shape.name == "scmm_selected_mass"
+                    ax.axvline(shape.x0, color=shape.line.color if focus else "#666666",
+                               linestyle="--", linewidth=line_width, zorder=1 if focus else 2)
                 elif yref == pair[1] and xref == pair[0] + " domain" and shape.y0 == shape.y1:
                     ax.axhline(shape.y0, color="#666666", linestyle="--", linewidth=line_width)
         for start, end in metadata.get("scmm_cell_windows", ()):
@@ -341,6 +356,10 @@ def render_figure(figure, *, file_format="svg", width=8, height=6, dpi=300,
                                  significance_mode or metadata.get("scmm_significance_mode", "stars"),
                                  fontsize=label_size, linewidth=line_width, fixed_ylim=ylim is not None)
             ax.tick_params(labelsize=font_size)
+            if metadata.get("scmm_plot") == "spectrum_comparison":
+                ax.spines[["top", "right"]].set_visible(False)
+                ax.tick_params(axis="both", direction="out", length=4)
+                ax.axhline(0, color="#444e55", linewidth=.6, zorder=0)
             if grid: ax.grid(True, alpha=.25)
             else: ax.grid(False)
             if legend and ax.get_legend_handles_labels()[0]:

@@ -4,11 +4,8 @@ from pathlib import Path
 import json
 
 import anndata as ad
-import matplotlib.pyplot as plt
-import networkx as nx
 import numpy as np
 import pandas as pd
-import umap
 from scipy import stats
 from scipy.spatial import cKDTree
 from scipy.sparse import csr_matrix
@@ -17,6 +14,18 @@ from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans
 from sklearn.decomposition import PCA
 from sklearn.manifold import Isomap, LocallyLinearEmbedding, SpectralEmbedding, TSNE
 from sklearn.preprocessing import StandardScaler
+
+
+def __getattr__(name):
+    """Retain direct access to the optional module aliases exposed in V7."""
+    from importlib import import_module
+
+    backend = {"umap": "umap", "nx": "networkx", "plt": "matplotlib.pyplot"}.get(name)
+    if backend is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = import_module(backend)
+    globals()[name] = module
+    return module
 
 
 def _bh_fdr(p_values):
@@ -52,10 +61,10 @@ class PlotEngine:
 
     def _get_X(self):
         X = self.adata.X
+        indices = np.ix_(self._cell_index(), self._feature_index_array())
         if hasattr(X, "toarray"):
-            X = X.toarray()
-        X = np.asarray(X, dtype=float)
-        return X[np.ix_(self._cell_index(), self._feature_index_array())]
+            return np.asarray(X.tocsr()[indices].toarray(), dtype=float)
+        return np.asarray(np.asarray(X)[indices], dtype=float)
 
     def _cell_mask(self):
         if hasattr(self.adata, "cell_keep_mask"):
@@ -89,6 +98,7 @@ class PlotEngine:
         full = np.full((self.adata.n_obs, values.shape[1]), np.nan, dtype=float)
         full[self._cell_mask()] = values
         clear_linear_result(self.adata, key)
+        self.adata.uns.pop(f"{key}_reproducibility", None)
         self.adata.obsm[key] = full
         self.adata.uns[f"{key}_source_layer"] = str(self.adata.uns.get("active_layer", "X"))
         return values
@@ -152,6 +162,8 @@ class PlotEngine:
                 else:
                     raise KeyError(f"{use_rep!r} not found in adata.obsm")
             X = self._get_rep(use_rep)
+        import umap
+
         model = umap.UMAP(
             n_components=n_components,
             n_neighbors=min(n_neighbors, max(2, len(X) - 1)),
@@ -234,6 +246,7 @@ class PlotEngine:
             neighbors = min(int(kwargs.pop("n_neighbors", 15)), X.shape[0] - 1)
             neighbors = min(len(X) - 1, max(components + 1, neighbors))
             model = LocallyLinearEmbedding(
+                method=kwargs.pop("lle_method","standard"),
                 n_components=components,
                 n_neighbors=neighbors,
                 random_state=random_state,
@@ -627,6 +640,8 @@ class PlotEngine:
             selected = np.arange(X.shape[1])
         frame = pd.DataFrame(X[:, selected], columns=feature_names[selected])
         corr = frame.corr(method=method)
+        import networkx as nx
+
         graph = nx.Graph()
         for name in corr.columns:
             graph.add_node(name)
@@ -656,6 +671,8 @@ class PlotEngine:
         local_a = int(np.flatnonzero(active_features == idx_a)[0])
         local_b = int(np.flatnonzero(active_features == idx_b)[0])
         x, y = X[:, local_a], X[:, local_b]
+        import matplotlib.pyplot as plt
+
         fig, ax = plt.subplots(figsize=(5, 5))
         color = (
             self.adata.obs.iloc[self._cell_index()][color_key]

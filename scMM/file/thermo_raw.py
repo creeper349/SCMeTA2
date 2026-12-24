@@ -92,7 +92,7 @@ def open_thermo_centroids(path):
         yield peaks
 
 
-def load_thermo_raw(path: str, *, centroid_ms2=False):
+def load_thermo_raw(path: str, *, centroid_ms2=False, scan_numbers=None):
     """Read a Thermo RAW file scan by scan with Thermo RawFileReader."""
     with _open_thermo_raw(path) as raw_file:
         instrument = raw_file.GetInstrumentData()
@@ -100,7 +100,10 @@ def load_thermo_raw(path: str, *, centroid_ms2=False):
         last_scan = int(raw_file.RunHeaderEx.LastSpectrum)
         exp = oms.MSExperiment()
 
-        for scan_number in range(first_scan, last_scan + 1):
+        # Explicit native scan numbers refer to previously observed scans, not
+        # to zero-based frame indices. Keep the original file order.
+        scans = range(first_scan, last_scan + 1) if scan_numbers is None else scan_numbers
+        for scan_number in scans:
             scan_filter = raw_file.GetFilterForScanNumber(scan_number)
             if not str(scan_filter):
                 continue

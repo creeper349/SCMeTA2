@@ -1,6 +1,7 @@
 """Current-partition diagnostics and a controlled parameter comparison."""
 
 import json
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -212,8 +213,10 @@ def render_cluster_evaluation(st, data, algorithms):
                  pd.util.hash_array(labels).tobytes(), None if truth is None else pd.util.hash_array(truth).tobytes(),
                  repeats, fraction, seed)
     mode = st.radio("评估方式", ["当前聚类诊断", "参数比较与建议"], horizontal=True, key="cluster_qc_mode")
-    engine = _engine(data)
-    def fit(x, state, settings):
+
+    # This tab is also built while users view reduction controls. Only construct
+    # an engine for a requested calculation, tied to this invocation's data.
+    def fit(engine, x, state, settings):
         return engine.fit_clusters(x, method, random_state=state, algorithm=extension.run if extension else None, **settings)
 
     options = dict(reference=truth, repeats=repeats, fraction=fraction, seed=seed)
@@ -221,9 +224,10 @@ def render_cluster_evaluation(st, data, algorithms):
         if st.button("评估聚类", type="primary"):
             def compute(progress):
                 progress(.05, "计算聚类评估指标")
+                engine = _engine(data)
                 matrix = engine._get_rep(rep) if rep is not None else engine._get_X()
                 params = run.get("parameters", {})
-                return evaluate_clustering(matrix, labels, fit=(lambda x, state: fit(x, state, params)) if can_refit else None,
+                return evaluate_clustering(matrix, labels, fit=(lambda x, state: fit(engine, x, state, params)) if can_refit else None,
                                            min_fit_cells=params.get("n_clusters") or 2, progress=progress,
                                            reference_limit=30, **options)
             _execute(st, _terminal(st), "聚类评估", compute,
@@ -260,9 +264,10 @@ def render_cluster_evaluation(st, data, algorithms):
     scan_key = (signature, parameter, tuple(values))
     if st.button("运行参数比较", type="primary", key="cluster_scan_run"):
         def compute(progress):
+            engine = _engine(data)
             matrix = engine._get_rep(rep) if rep is not None else engine._get_X()
             return scan_parameters(matrix, labels, positions=np.flatnonzero(mask), parameter=parameter,
-                                   values=values, parameters=run["parameters"], fit=fit,
+                                   values=values, parameters=run["parameters"], fit=partial(fit, engine),
                                    fit_seed=run["random_state"], progress=progress, **options)
         _execute(st, _terminal(st), "运行参数比较", compute,
                  on_success=lambda result: st.session_state.update(cluster_scan=(scan_key, result)))

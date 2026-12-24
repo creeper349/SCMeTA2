@@ -1,5 +1,6 @@
 """Execute a processing graph with the existing acquisition and peak kernels."""
 from collections import Counter
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,9 @@ import pyopenms as oms
 
 from .acquisition import resolve_ms_files
 from .data import CyESIData, _release_memory_to_os
-from .eic import align_file_eic
+from .eic import align_file_eic, extraction_preview
+from ._native_frames import NativeFrames
+from .thermo_raw import load_thermo_raw
 from .graph_logic import combine_detections, evaluate_mass_expression, match_mass_lists
 from .io import extract_peaks, load_single_file, sum_spec
 from .lockmass import LockMassConfig, correction_factors, fit_lockmass, lockmass_metadata
@@ -230,6 +233,19 @@ def _merge_mass_expression(inputs, expression, ppm, files):
     return output, excluded
 
 
+def _trace_budget():
+    # Keep at most 600 MiB across all files. Reserve space for the next
+    # match matrix, denoising scratch and subsequent workflow operations.
+    if os.name != "nt":
+        return 0
+    import ctypes as ct
+    state = (ct.c_uint64 * 8)()
+    state[0] = ct.sizeof(state)
+    if not ct.windll.kernel32.GlobalMemoryStatusEx(ct.byref(state)):
+        return 0
+    return max(0, min(600 * 1024**2, state[2] - 2500 * 1024**2))
+
+
 class ProcessingRun:
     def __init__(self, config, assets, directory, *, save_preview, metadata):
         self.config = config
@@ -240,6 +256,12 @@ class ProcessingRun:
         self.calibrations = {}
         self.records = {}
         self.current_path = self.experiment = None
+        self.native_frames = {}
+        # Inner CPU budget for native kernels, independent of user-visible
+        # workflow workers. Leave the configured workflow parallelism intact.
+        setting = os.environ.get("SCMETA_NATIVE_THREADS", "1")
+        self.inner = max(1, min(16, int(setting))) if setting.isdecimal() else 1
+        self.trace_budget = _trace_budget() if self.inner > 1 else 0
 
     def source(self, path, frames, report):
         selection = ranges_for_file(path, self.config.file_ranges, rt_range=self.config.rt_range,
@@ -280,13 +302,44 @@ class ProcessingRun:
                         raise ValueError(f"No confirmed cell frames are available in {path.name}.")
                     continue
             file_report = lambda fraction, message: report((i + fraction) / len(files), message)
-            experiment, selection = self.source(path, frames, lambda fraction, message: file_report(.12 * fraction, message))
+            # In a batch, only fetch profiles for the actual confirmed frames.
+            # Reuse resident experiments when available, otherwise read only the requested scans.
+            cached = self.native_frames.get(path)
+            scans = None
+            if (selected and path != self.current_path and cached is not None and cached.matches(frames)):
+                scans = cached.selected_scans(selected)
+            direct = None
+            if scans is not None and self.inner > 1:
+                from ._parallel_profiles import ordered_profile_sum
+                direct = ordered_profile_sum(path, scans, frames.bounds, frames.resolution,
+                                             params["resample_points_per_fwhm"], self.inner,
+                                             lambda fraction: file_report(fraction, path.name))
+            if direct is not None:
+                grid, intensity = direct
+                if per_file:
+                    combined[path] = Spectrum(grid, intensity, method, frames.resolution)
+                elif mz is None:
+                    mz, total = grid, intensity.astype(np.float64)
+                else:
+                    total += intensity
+                file_report(1., path.name)
+                continue
+            if scans is not None:
+                experiment, _ = load_thermo_raw(str(path), scan_numbers=scans)
+                if experiment.getNrSpectra() != len(scans):
+                    raise ValueError(f"RAW scans changed while processing {path.name}.")
+                selected = range(len(scans))
+                # Original frame/RT gates were applied before building this subset.
+                selection = {"include_ms2": not frames.exclude_ms2}
+            else:
+                experiment, selection = self.source(path, frames, lambda fraction, message: file_report(.12 * fraction, message))
             spectrum = sum_spec(
                 experiment, mz_range=frames.bounds, resolution_200=frames.resolution,
                 points_per_fwhm=params["resample_points_per_fwhm"], frame_ids=selected,
                 progress_callback=lambda value: file_report(.12 + .88 * value, path.name),
-                parallel_workers=self.config.parallel_workers, **selection,
+                parallel_workers=1 if self.inner > 1 else self.config.parallel_workers, **selection,
             )
+            del experiment
             grid, intensity = spectrum.get_peaks()
             if per_file:
                 combined[path] = Spectrum(grid.copy(), intensity.copy(), method, frames.resolution)
@@ -307,7 +360,8 @@ class ProcessingRun:
         profile = oms.MSSpectrum()
         profile.setMSLevel(1)
         profile.set_peaks((spectrum.mz, spectrum.intensity))
-        filtered = filter_spectrum(profile, snr_threshold=params["ms_peak_snr_threshold"], dtype=np.float32)
+        filtered = filter_spectrum(profile, snr_threshold=params["ms_peak_snr_threshold"], dtype=np.float32,
+                                   **({"stat_workers": min(6, self.inner)} if self.inner > 1 else {}))
         mz, _ = extract_peaks(filtered, dtype=np.float32, mz_dtype=np.float64,
                               prominence_ratio=params["prominence_ratio"], distance=params["peak_distance"],
                               resolution_200=spectrum.resolution)
@@ -330,7 +384,9 @@ class ProcessingRun:
 
     def _align_eic(self, path, experiment, axis, traces, **selection):
         return align_file_eic(path, experiment, axis.mz, traces.ppm, resolution=traces.source.resolution,
-                              settings=traces.settings, parallel_workers=self.config.parallel_workers, **selection)
+                              settings=traces.settings,
+                              parallel_workers=(self.inner if self.inner > 1 and "replay" in selection
+                                                else self.config.parallel_workers), **selection)
 
     def eic(self, frames, axis, key, params, report):
         traces = Traces(axis, {}, {}, float(params["ppm_tol"]), frames, params)
@@ -341,21 +397,56 @@ class ProcessingRun:
             raise ValueError("The frame node and target m/z lists have no files in common.")
         for i, path in enumerate(files):
             file_report = lambda fraction, message: report((i + fraction) / len(files), message)
-            experiment, selection = self.source(path, frames, lambda fraction, message: file_report(.12 * fraction, message))
             target = traces.axis_for(path)
+            collect_tic = self.save_preview and i == 0
+            capture = replay = None
+            if (path.suffix.lower() == ".raw" and frames.lockmass is None
+                    and params["extraction_method"] == "centroid" and params["reuse_file_centroids"]
+                    and params["centroid_match"] == "nearest"):
+                cached = self.native_frames.get(path)
+                if (cached is not None and cached.matches(frames)
+                        and (not collect_tic or "tic" in cached.meta)):
+                    replay = cached
+                elif target.source == "reference" and cached is None:
+                    capture = NativeFrames(self.directory, len(self.native_frames), path, frames)
+            if capture is not None and frames.exclude_ms2:
+                limits = ranges_for_file(path, self.config.file_ranges, rt_range=self.config.rt_range,
+                                         frame_range=self.config.frame_range)
+                if all(value is None for value in limits.values()):
+                    from ._raw_bridge import stream_native_reference
+                    record = stream_native_reference(
+                        capture, collect_tic, lambda fraction: file_report(.12 * fraction, path.name),
+                        **({"workers": self.inner} if self.inner > 1 else {}))
+                    if record is not None:
+                        self.records[path] = record
+                        self.native_frames[path] = replay = capture
+                        capture = None
+            if replay is None:
+                experiment, selection = self.source(path, frames, lambda fraction, message: file_report(.12 * fraction, message))
+                if capture is not None:
+                    selection["capture"] = capture
+            else:
+                experiment, selection = None, {"replay": replay}
             values, meta = self._align_eic(
                 path, experiment, target, traces,
-                collect_tic=self.save_preview and i == 0,
+                collect_tic=collect_tic,
                 progress_callback=lambda value: file_report(.12 + .88 * value, path.name),
                 **selection,
             )
-            if len(files) > 1 and target.source != "reference":
+            del experiment
+            if capture is not None and capture.ready(meta):
+                self.native_frames[path] = capture
+            batch_matrix = len(files) > 1 and target.source != "reference"
+            size = values.to_numpy(copy=False).nbytes if batch_matrix else 0
+            if batch_matrix and size > self.trace_budget:
                 destination = self.directory / f"{key}-{i}.npy"
                 np.save(destination, values.to_numpy(copy=False), allow_pickle=False)
                 traces.frames[path] = destination
             else:
+                self.trace_budget -= size
                 traces.frames[path] = values
             traces.metadata[path] = meta
+            del values
             file_report(1., path.name)
         return traces
 
@@ -523,7 +614,7 @@ class ProcessingRun:
                 values, windows.detected[path], reference_indices=refs[matched],
                 baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                 feature_block_size=params["feature_block_size"], show_progress=False,
-                parallel_workers=self.config.parallel_workers,
+                parallel_workers=min(8, self.inner) if self.inner > 1 else self.config.parallel_workers,
                 progress_callback=lambda fraction, message: report((i + fraction) / len(traces.frames),
                                                                    f"{path.name} · {message}"),
             )
@@ -532,6 +623,9 @@ class ProcessingRun:
     def make_result(self, inputs, params, *, feature_snr, batch, report):
         traces, windows, peaks = inputs
         independent = batch and isinstance(traces.axis, dict)
+        defer_preview = (self.inner > 1 and batch and not independent and self.save_preview
+                         and windows.eic is not traces)
+        preview_inputs = None
         records, objects = [], []
         frame_fields = list(params["frame_metadata"])
         source = traces.source
@@ -543,9 +637,12 @@ class ProcessingRun:
         levels = {"ms_level": 1} if exclude_ms2 else {"ms_levels": [1, 2]}
         for i, path in enumerate(traces.frames):
             data, meta = traces.read(path), traces.metadata[path]
-            preview = self.save_preview and i == 0
+            preview = self.save_preview and i == 0 and not defer_preview
             quantified = quantify_cell_features(data, windows.detected[path], peaks[path],
                                                 feature_snr, params["max_zero_fraction"])
+            if defer_preview and i == 0 and meta.get("rt") is not None:
+                # Delay the first file preview until the union of kept features is known.
+                preview_inputs = (path, meta, quantified)
             record = self.records[path].copy()
             frame_obs = CyESIData._frame_obs(meta, path, record, frame_fields, self.metadata)
             obj = CyESIData._from_aligned_frames(
@@ -574,6 +671,16 @@ class ProcessingRun:
             result = CyESIData._merge_independent_objects(objects, ppm_tolerance=merge_ppm, dataset_name=dataset)
             CyESIData._finish_independent_objects(result, objects, merge_ppm, source.resolution, exclude_ms2, source.bounds)
         elif batch:
+            if preview_inputs is not None:
+                first_path, first_meta, first_result = preview_inputs
+                kept = {feature for item in objects for feature in item.var_names}
+                excerpt = extraction_preview(
+                    traces.read(first_path), first_meta["rt"], first_result, first_path,
+                    shared_axis=True, tic=first_meta.get("tic"),
+                    reference_trace=windows.eic.read(first_path), final_features=kept,
+                )
+                if excerpt is not None:
+                    objects[0].uns["eic_preview"] = excerpt
             result = CyESIData._merge_shared_objects(
                 objects, records, dataset=self.config.input_path, dtype=np.float32, reference_mz=windows.reference_mz,
                 reference_mode=windows.reference_mode, ppm_tol=traces.ppm, resolution=source.resolution,
@@ -685,6 +792,15 @@ def _execute_plan(plan, context, files, common, *, batch, report):
     _, feature_eic = nodes[denoise_inputs["eic"]]
     feature_frames = nodes[feature_eic["frames"]][0]
     output_source = _frame_source(files, {**NODE_DEFAULTS, **common, **feature_frames.get("parameters", {})}, batch=batch)
+    from ._batch_pipeline import eligible_chain, reference_and_sum
+    from ._feature_pipeline import pipelined_denoise
+    mode = os.getenv("SCMETA_PIPELINE", "full")
+    fast = (context.inner > 1 and mode in ("full", "front", "split") and eligible_chain(plan))
+    front = ready_peaks = None
+
+    def plan_params(index):
+        return {**NODE_DEFAULTS, **common, **plan[index][0].get("parameters", {})}
+
     for i, (node, wires) in enumerate(plan):
         key, kind = node["id"], node["kind"]
         label = {"reference_eic": "参考离子 EIC", "features": "特征 EIC"}.get(key, NODE_TYPES[kind][0])
@@ -712,8 +828,11 @@ def _execute_plan(plan, context, files, common, *, batch, report):
                     raise ValueError("A reference m/z node requires exactly one mass.")
                 value = MassAxis(np.unique(references), "reference", reference_mz=references.tolist())
             elif kind in {"sum_spectra", "sum_file_spectra"}:
-                value = context.summed_spectrum(inputs["frames"], inputs.get("cells"), params, step,
-                                                per_file=kind == "sum_file_spectra")
+                if front is not None:
+                    value = front[2]
+                else:
+                    value = context.summed_spectrum(inputs["frames"], inputs.get("cells"), params, step,
+                                                    per_file=kind == "sum_file_spectra")
             elif kind in {"import_spectrum", "import_mz"}:
                 value = context.import_axis(key, kind == "import_spectrum", output_source)
             elif kind == "pick_mz":
@@ -728,18 +847,39 @@ def _execute_plan(plan, context, files, common, *, batch, report):
                 else:
                     value = _merge_mass_axes(list(inputs.values()), params["logic_operation"], params["target_merge_ppm"])
             elif kind == "eic":
-                value = context.eic(inputs["frames"], inputs["mz"], key, params, step)
+                value = None
+                if fast and i == 2:
+                    traces = Traces(inputs["mz"], {}, {}, float(params["ppm_tol"]), inputs["frames"], params)
+                    detect = plan_params(3)
+                    detect["reference_mz"] = inputs["mz"].reference_mz
+                    if detect["reference_snr_threshold"] is None:
+                        detect["reference_snr_threshold"] = feature_snr
+                    front = reference_and_sum(context, traces, detect, plan_params(4)["resample_points_per_fwhm"],
+                                              step, fuse=mode != "split")
+                    if front is not None:
+                        value = front[0]
+                elif fast and i == 6 and front is not None and mode == "full":
+                    traces = Traces(inputs["mz"], {}, {}, float(params["ppm_tol"]), inputs["frames"], params)
+                    ready_peaks = pipelined_denoise(context, traces, front[1], plan_params(7), step)
+                    if ready_peaks is not None:
+                        value = ready_peaks[0]
+                        from ._batch_pipeline import log
+                        log.info("overlapped feature EIC and denoise", extra={"overlap": True})
+                if value is None:
+                    value = context.eic(inputs["frames"], inputs["mz"], key, params, step)
             elif kind == "cells":
                 if params["reference_snr_threshold"] is None:
                     params["reference_snr_threshold"] = feature_snr
                 axis = inputs["eic"].axis
                 if isinstance(axis, MassAxis) and axis.reference_mz is not None:
                     params["reference_mz"] = axis.reference_mz
-                value = context.cells(inputs["eic"], params, step, allow_unobserved=consumers[key] == logic_consumers[key])
+                value = (front[1] if front is not None else
+                         context.cells(inputs["eic"], params, step, allow_unobserved=consumers[key] == logic_consumers[key]))
             elif kind == "cell_logic":
                 value = context.combine_windows(inputs, wires, params["logic_operation"], step)
             elif kind == "denoise":
-                value = context.denoise(inputs["eic"], inputs["cells"], params, step)
+                value = (ready_peaks if ready_peaks is not None else
+                         context.denoise(inputs["eic"], inputs["cells"], params, step))
             elif kind == "quantify":
                 value = context.make_result(inputs["peaks"], params, feature_snr=feature_snr, batch=batch, report=step)
         except (ValueError, OSError, RuntimeError) as error:
@@ -776,7 +916,11 @@ def run_processing_graph(config, graph, assets, metadata, report, *, batch):
     if missing := imported - assets.keys():
         raise ValueError(f"Select a file for each active import node: {', '.join(sorted(missing))}.")
     common = {**EIC_DEFAULTS, **{name: getattr(config, name) for name in COMMON_PARAMETERS}, **graph.get("parameters", {})}
-    with TemporaryDirectory(prefix="scmm-workflow-") as directory:
+    # Keep large transient EIC and centroid buffers on the results drive if
+    # available. Each run owns only its unique temporary subdirectory.
+    parent = Path(config.output_path).expanduser().resolve().parent
+    scratch = parent if parent.is_dir() and any(p.suffix.lower() == ".raw" for p in files) else None
+    with TemporaryDirectory(prefix="scmm-workflow-", dir=scratch) as directory:
         context = ProcessingRun(config, assets, Path(directory), save_preview=True, metadata=metadata)
         data, preview, effective = _execute_plan(plan, context, files, common, batch=batch, report=report)
         del context

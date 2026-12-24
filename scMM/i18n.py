@@ -100,11 +100,21 @@ def english_plot_label(text):
     return translate(text, "en")
 
 
+@lru_cache(maxsize=4)
+def _language_names(directory, signature):
+    return {code: pack["name"] for code, pack in _language_packs(directory).items()}
+
+
 def language_selector(st):
-    packs = languages()
+    directory = os.environ.get("SCMM_LANGUAGE_DIR")
+    roots = [PACK_DIRECTORY] + ([Path(directory)] if directory else [])
+    signature = tuple((p, stat.st_size, stat.st_mtime_ns)
+                      for root in roots for p in sorted(root.glob("*.json"))
+                      for stat in (p.stat(),))
+    packs = _language_names(directory, signature)
     st.session_state.setdefault("ui_language", "zh_CN")
     st.sidebar.selectbox("Language / 语言", list(packs), key="ui_language",
-                         format_func=lambda code: packs[code]["name"])
+                         format_func=lambda code: packs[code])
 
 
 def localize_figure(figure, *, english_export=False):
@@ -125,7 +135,8 @@ def localize_figure(figure, *, english_export=False):
             if colorbar.title.text:
                 colorbar.title.text = label(colorbar.title.text)
     for annotation in result.layout.annotations or []:
-        annotation.text = label(annotation.text)
+        if annotation.name not in {"scmm_peak_label", "scmm_selected_mass"}:
+            annotation.text = label(annotation.text)
     for trace in result.data:
         # Group names also identify data series in the Matplotlib renderer.
         if trace.name and (not english_export or trace.name != getattr(trace, "legendgroup", None)):

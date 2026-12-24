@@ -1,5 +1,7 @@
 """Shared numeric data for interactive and exported diagnostic plots."""
 
+from hashlib import sha256
+
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 
@@ -53,6 +55,27 @@ def spectrum_curve(mz, intensity, max_points, markers=()):
     markers = markers[np.isfinite(markers) & (markers >= mz[0]) & (markers <= mz[-1])]
     plot_mz = np.unique(np.concatenate([selected, markers]))
     return plot_mz, np.interp(plot_mz, mz, intensity)
+
+
+def cached_spectrum_curve(state, mz, intensity, max_points, markers=()):
+    """Reuse one reduced curve per session, including exact interpolation anchors."""
+    vectors = tuple(np.ascontiguousarray(v, dtype=float) for v in (mz, intensity, markers))
+    # Check every value. A single in-place change can alter the peak in a bin.
+    key = (int(max_points), *((v.shape, sha256(v).digest()) for v in vectors))
+    slot = "_preview_spectrum_curve"
+    saved = state.get(slot)
+    if saved is not None and saved[0] == key:
+        return saved[1]
+
+    curve = spectrum_curve(vectors[0], vectors[1], max_points, vectors[2])
+    for array in curve:
+        array.flags.writeable = False
+    # A large marker list can exceed the normal 200k display point limit.
+    if sum(array.nbytes for array in curve) <= 4 * 1024**2:
+        state[slot] = (key, curve)
+    else:
+        state.pop(slot, None)
+    return curve
 
 
 def qc_distribution(metrics, metric, *, bins=40):

@@ -156,7 +156,11 @@ def processed_eic_panel(st, data, *, chromatogram=False):
         export_title = f"{'Example EIC' if chromatogram else 'Cell extraction EIC'} · {label}"
         figure = eic_figure(preview, [(label, cols)], title=label, export_title=export_title,
                             mark_cells=not chromatogram)
-        _plotly_with_export(st, figure, f"{prefix}_{token}")
+        if n and not chromatogram:
+            from scMM.cell_view import inspect_chromatogram
+            inspect_chromatogram(st, data, figure, f"{prefix}_{token}", str(preview["source_file"]))
+        else:
+            _plotly_with_export(st, figure, f"{prefix}_{token}")
     if missing:
         st.info("首文件未提取到以下特征：" + "、".join(missing))
     st.divider()

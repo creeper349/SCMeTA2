@@ -2,12 +2,10 @@
 from pathlib import Path
 
 
-def render_trim_tool(st, paths, terminal):
-    from scMM.file.acquisition import resolve_ms_files
-    from scMM.file.trim import frame_extent
-    from scMM.webapp import _execute, _parameter
+def render_trim_tool(st, paths, terminal, *, snapshot=None):
+    from scMM.ui_runtime import input_snapshot
 
-    files = resolve_ms_files(paths)
+    files, signatures = snapshot if snapshot is not None else input_snapshot(paths)
     saved = st.session_state.setdefault("file_crop_settings", {})
     extents = st.session_state.setdefault("file_crop_extents", {})
     with st.expander("文件裁剪（逐文件时间 / 帧序号）", expanded=False):
@@ -15,9 +13,10 @@ def render_trim_tool(st, paths, terminal):
         if not files:
             st.info("选择 mzML、mzXML 或 RAW 文件后可配置裁剪。")
             return {}
-        signatures = {str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in files}
+        from scMM.webapp import _execute, _parameter
         if st.button("加载各文件裁剪滑块", key="trim_load"):
             def read(progress):
+                from scMM.file.trim import frame_extent
                 result = dict(extents)
                 for index, path in enumerate(files):
                     key = str(path)

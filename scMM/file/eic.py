@@ -1,5 +1,5 @@
 """A bounded excerpt of the aligned frame signals that drove cell detection."""
-from contextlib import nullcontext
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -9,11 +9,18 @@ from .io import align_frame
 from .thermo_raw import open_thermo_centroids
 
 
-def align_file_eic(path, experiment, targets, ppm, *, resolution, settings, **selection):
+def align_file_eic(path, experiment, targets, ppm, *, resolution, settings, capture=None, replay=None, **selection):
     """Apply the same extraction parameters to a workflow or a fresh preview."""
     reuse = settings["reuse_file_centroids"]
     native = reuse and settings["extraction_method"] == "centroid" and Path(path).suffix.lower() == ".raw"
-    with (open_thermo_centroids(path) if native else nullcontext()) as peaks:
+    if replay is not None:
+        return replay.align(targets, ppm, collect_tic=selection.get("collect_tic", False),
+                            progress_callback=selection.get("progress_callback"),
+                            parallel_workers=selection.get("parallel_workers", 1))
+    with ExitStack() as stack:
+        peaks = stack.enter_context(open_thermo_centroids(path)) if native else None
+        if capture is not None and native:
+            peaks = stack.enter_context(capture.capture(peaks))
         return align_frame(
             experiment, targets, ppm, resolution_200=resolution,
             prominence_ratio=settings.get("prominence_ratio"), distance=settings.get("peak_distance", 3),
@@ -25,7 +32,7 @@ def align_file_eic(path, experiment, targets, ppm, *, resolution, settings, **se
 
 
 def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared_axis=False, tic=None,
-                       reference_trace=None):
+                       reference_trace=None, final_features=None):
     rt = np.asarray(rt_seconds, dtype=float)
     valid = np.isfinite(rt) & (rt >= 0)
     if not valid.any():
@@ -45,6 +52,21 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
     keep = np.ones_like(retained) if shared_axis else retained.copy()
     if reference_trace is None:
         keep[refs] = True
+    use_sparse = None
+    if shared_axis and reference_trace is not None and final_features is not None:
+        # Match the sparse/dense choice on the original matrix, but materialize
+        # only the columns surviving the shared-axis merge. Count in row chunks.
+        x = frame_data.to_numpy(copy=False)
+        ref = reference_trace.to_numpy(copy=False)[np.ix_(rows, refs)]
+        count = np.count_nonzero(ref)
+        if rows.size and rows[-1] - rows[0] + 1 == rows.size:
+            count += np.count_nonzero(x[rows[0]:rows[-1]+1])
+        else:
+            count += sum(np.count_nonzero(x[rows[i:i+64]]) for i in range(0, len(rows), 64))
+        width = x.shape[1] + len(refs)
+        item = np.result_type(x.dtype, ref.dtype).itemsize
+        use_sparse = count * (item + 4) + (width + 1) * 4 < len(rows) * width * item
+        keep = frame_data.columns.astype(str).isin(final_features)
     cols = np.flatnonzero(keep)
     values = frame_data.to_numpy(copy=False)[np.ix_(rows, cols)]
     ids = frame_data.columns[cols].astype(str).to_numpy(dtype=str)
@@ -57,7 +79,9 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
         values = np.column_stack((values, reference_trace.to_numpy(copy=False)[np.ix_(rows, refs)]))
         ids = np.concatenate((ids, np.full(len(refs), "")))
         local_mz = np.concatenate((local_mz, np.asarray(reference_trace.columns[refs], dtype=float)))
-    if np.count_nonzero(values) * (values.itemsize + 4) + (values.shape[1] + 1) * 4 < values.nbytes:
+    if use_sparse is None:
+        use_sparse = np.count_nonzero(values) * (values.itemsize + 4) + (values.shape[1] + 1) * 4 < values.nbytes
+    if use_sparse:
         values = sparse.csc_matrix(values)
     preview = dict(source_file=Path(source_file).name, source_path=str(Path(source_file).resolve()),
                    rt_seconds=rt[rows], frame_id=frame_data.index.to_numpy(dtype=np.int64)[rows],

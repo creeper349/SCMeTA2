@@ -1,4 +1,19 @@
-# SCMeTA2 0.4.0
+# SCMeTA2 V12 · Windows x64
+
+[下载 V12 安装包](release/SCMeTA2-V12-Windows-x64.zip?raw=1) · [SHA-256](release/SCMeTA2-V12-Windows-x64.zip.sha256) · [使用说明](docs/V12-Windows.txt)
+
+本分支基于 [creeper349/SCMeTA2](https://github.com/creeper349/SCMeTA2/tree/1460e5c9397c2327ccfa71ac87746755f0b1c91c) 的 0.4.0 版本。V12 是这个分支的版本标记。首次安装请联网，完整解压上方 ZIP 后运行 `01_Setup.cmd`。建议使用 64 位 Python 3.11。读取 Thermo RAW 需要另行安装原厂读取器。
+
+- 双击 `03_GUI.cmd` 打开工作台。批量转换 RAW 到 H5AD 可直接运行 `02_RAW_to_H5AD.cmd`。
+- 在嵌入图中点选细胞查看质谱，圈选多个细胞群比较谱图、检验差异并从火山图定位差异峰。
+- 选择分析参数，点击“运行降维”。多核计算和已有结果的核对在后台完成。跨机共享结果请保存含坐标的 H5AD。不同硬件从头拟合时，UMAP 布局可能发生变化。
+- 安装包包含本项目原生模块，仓库中的 `scripts/build_*` 提供对应构建脚本。`scripts/verify_embedding.py` 可从 H5AD 独立复算并核对已保存的二维欧氏 UMAP 和 t-SNE。
+
+**Windows quick start** · Download the [V12 Windows x64 package](release/SCMeTA2-V12-Windows-x64.zip?raw=1), extract it, run `01_Setup.cmd` with internet access, then open `03_GUI.cmd`. Use `02_RAW_to_H5AD.cmd` for batch conversion and `04_Check.cmd` to check the installation. Thermo RAW support requires the vendor reader. Share the saved H5AD to keep the same coordinates across computers.
+
+---
+
+## Upstream documentation · SCMeTA2 0.4.0
 
 A local web workbench for CyESI single-cell mass spectrometry, from scan-level signals to annotated cell-by-feature matrices and statistical analysis. The Python package is named `scMM`.
 
@@ -10,7 +25,7 @@ SCMeTA2 connects mass-spectral processing with cell-level analysis. It construct
 
 ![SCMeTA2 processing workflow](docs/images/workflow.png)
 
-## Download and start
+## Upstream 0.4.0 download and start
 
 Download and extract the complete `SCMeTA2-GUI-0.4.0.zip` folder. The distribution contains Python source, configuration files, documentation, and Windows setup and launch scripts. [Download SCMeTA2 0.4.0](https://scmm.org.cn/downloads/SCMeTA2-GUI-0.4.0.zip) · [SCMeTA2 website](https://scmm.org.cn/) · [Documentation](https://scmm.org.cn/en/docs/) · [中文文档](https://scmm.org.cn/docs/) · [Previous releases](https://github.com/creeper349/SCMeTA2/releases)
 

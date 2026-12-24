@@ -92,7 +92,7 @@ function Install-Miniconda {
 function Find-Python {
     $candidates = @($env:SCMM_SETUP_PYTHON)
     $command = Get-Command python.exe -ErrorAction SilentlyContinue
-    if ($command) { $candidates += $command.Source }
+    if ($command -and $command.Source -notmatch 'WindowsApps') { $candidates += $command.Source }
     $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($launcher) {
         $ErrorActionPreference = 'Continue'
@@ -124,8 +124,11 @@ if (-not $python) {
         $basePython = Find-Python
         if (-not $basePython) { throw 'The requested Python is unavailable. Specify a 64-bit Python 3.11 executable with --python.' }
     } else {
-        $conda = Find-Conda
-        if (-not $conda) { $conda = Install-Miniconda }
+        $basePython = Find-Python
+        if (-not $basePython) {
+            $conda = Find-Conda
+            if (-not $conda) { $conda = Install-Miniconda }
+        }
     }
     Write-Host "[SCMeTA2] Creating environment: $prefix" -ForegroundColor Cyan
     if ($conda) {
@@ -185,7 +188,7 @@ if (-not $rawReady) {
 }
 if (-not $rawOnly -and $missing.Count -gt 0) {
     Write-Host "[SCMeTA2] Installing missing packages: $($missing -join ', ')" -ForegroundColor Cyan
-    & $python -m pip install --only-binary=:all: --no-binary=matplotlib-venn,upsetplot,dynamicTreeCut @missing
+    & $python -m pip install --only-binary=:all: --no-binary=matplotlib-venn,upsetplot,dynamicTreeCut,pygoslin @missing
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed (exit $LASTEXITCODE). The pip error is shown above." }
 }
 if (-not $rawOnly -and (-not $packages.scmm -or $packages.scmm_version -ne $packages.project_version)) {
@@ -194,7 +197,7 @@ if (-not $rawOnly -and (-not $packages.scmm -or $packages.scmm_version -ne $pack
 }
 if ($installRaw) {
     if (-not $packages.pythonnet) {
-        & $python -m pip install 'pythonnet>=3.0,<4.0'
+        & $python -m pip install 'pythonnet==3.2.1'
         if ($LASTEXITCODE -ne 0) { throw "pythonnet installation failed (exit $LASTEXITCODE)." }
     }
     New-Item -ItemType Directory -Path $dllDir -Force | Out-Null
@@ -210,5 +213,5 @@ if ($installRaw) {
 }
 & $python -c "import scMM,streamlit; print('SCMeTA2 web environment ready')"
 if ($LASTEXITCODE -ne 0) { throw 'Final import check failed. Review the Python traceback above.' }
-Write-Host '[SCMeTA2] Setup completed. Start with start_scmm.cmd.' -ForegroundColor Green
+Write-Host '[SCMeTA2] Setup completed. Run 02_RAW_to_H5AD.cmd or 03_GUI.cmd.' -ForegroundColor Green
 exit 0

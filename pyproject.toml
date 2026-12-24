@@ -11,8 +11,12 @@ authors = [
     {name="SCMeTA2 developers"}
 ]
 dependencies = [
+    "pynndescent==0.8.2",
+    "llvmlite==0.50.0",
+    "numba==0.68.1",
+    "h5py==3.16.0",
     "adjustText>=1.3",
-    "anndata>=0.10",
+    "anndata==0.12.19",
     "decorator>=5.1",
     "dynamicTreeCut==0.1.1",
     "joblib>=1.3",
@@ -21,26 +25,26 @@ dependencies = [
     "matplotlib>=3.7",
     "matplotlib-venn>=1.1",
     "networkx>=3.0",
-    "numpy>=1.25",
-    "pandas>=2.0",
+    "numpy==2.2.6",
+    "pandas==2.3.3",
     "openpyxl>=3.1",
     "xlrd>=2.0",
-    "pyopenms>=3.0",
+    "pyopenms==3.5.0",
     "pygoslin>=2.2.5,<3",
-    "scikit-learn>=1.3",
-    "scanpy>=1.10,<2",
-    "scipy>=1.11",
+    "scikit-learn==1.9.1",
+    "scanpy==1.11.5",
+    "scipy==1.17.1",
     "seaborn>=0.13",
     "tqdm>=4.65",
-    "umap-learn>=0.5",
+    "umap-learn==0.6.1",
     "upsetplot>=0.9",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 ml = ["imbalanced-learn>=0.13", "shap>=0.48", "skops>=0.12,<1"]
-web = ["streamlit>=1.64,<2", "plotly>=7.1,<8"]
-thermo = ["pythonnet>=3.0,<4.0"]
+web = ["streamlit==1.67.0", "plotly==7.2.0"]
+thermo = ["pythonnet==3.2.1"]
 
 [project.scripts]
 scmm = "scMM.cli:main"
@@ -53,7 +57,7 @@ exclude = ["build*", "dist*", "packaging*", "tests*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-scMM = ["config/*.json", "locales/*.json", "file/*.ps1", "components/*/*.html", "components/*/*.js", "components/*/LICENSE*"]
+scMM = ["config/*.json", "locales/*.json", "file/*.ps1", "file/*.dll", "analysis/*.dll", "analysis/*.cpp", "file/*.c", "file/*.cs", "util/*.dll", "util/*.c", "util/*.h", "util/*.asm", "components/*/*.html", "components/*/*.js", "components/*/LICENSE*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

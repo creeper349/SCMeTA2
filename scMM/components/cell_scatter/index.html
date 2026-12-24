@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px "Segoe UI","Microsoft YaHei",sans-serif;color:#334155}
+#tools,#legend{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:5px 2px}
+button{border:1px solid #d8e0ea;background:white;padding:6px 12px;border-radius:7px;font:inherit;color:#36465b;cursor:pointer}
+button[aria-pressed=true],button:hover{background:#ecf4ff;border-color:#92bcf5;color:#1754ac}
+#count{margin-left:auto;font-variant-numeric:tabular-nums;color:#245694}
+#stage{position:relative;height:580px;margin:0}
+canvas{position:absolute;pointer-events:none;left:0;top:0}
+#plot{position:absolute;left:80px;right:24px;top:20px;bottom:50px;touch-action:none;cursor:crosshair;user-select:none}
+#tip{position:absolute;pointer-events:none;white-space:pre;line-height:1.6;border-radius:7px;background:#162b46f2;
+color:white;padding:7px 11px;box-shadow:0 2px 6px #0002;font-size:12px}
+#legend{justify-content:center;max-height:60px;overflow:auto;gap:16px;font-size:12px}
+.swatch{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+#hint{font-size:12px;color:#64748b;line-height:22px;padding:0 2px}
+@media(max-width:600px){#plot{left:63px;right:20px}button{padding:5px 7px}}
+</style></head>
+<body><div id="tools">
+<button data-mode="pick">点选</button><button data-mode="multi" title="逐个点选进行质谱对比，再点同一细胞取消">多选对比</button><button data-mode="lasso">套索</button><button data-mode="box">框选</button>
+<button data-mode="zoom">缩放</button><button data-mode="pan">平移</button>
+<button id="reset">复位</button><button id="clear">清除选择</button><span id="count" role="status"></span>
+</div><div id="stage"><canvas id="base"></canvas><canvas id="ink"></canvas><canvas id="overlay"></canvas>
+<div id="plot" tabindex="0" role="application" aria-label="细胞散点图，滚轮缩放，双击复位"></div>
+<div id="tip" hidden></div></div>
+<div id="legend"></div><div id="hint">滚轮缩放 · 双击复位 · 多选对比或 Shift 加点，再点取消 · 套索或框选后可在下方存为群</div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), stage=$('stage'), plot=$('plot'), tip=$('tip');
+const base=$('base').getContext('2d'), pen=$('overlay').getContext('2d');
+const send=(type,fields={})=>parent.postMessage({isStreamlitMessage:true,type,...fields},'*');
+const size=()=>send('streamlit:setFrameHeight',{height:document.body.offsetHeight+3});
+const clamp=(n,a,b)=>Math.min(b,Math.max(a,n)), fmt=n=>Number(n.toPrecision(6)).toString();
+let multiSelection=false;
+let data,points,groups,colors,mode,view,full,drag=null,selected=new Set(),lastPick=null;
+let l,t,w,h,dpr,sx,sy,queued=0,hoverFrame=0,paintFrame=0;
+function setMode(value){
+ mode=value;
+ for(const b of document.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(value===b.dataset.mode));
+ plot.style.cursor=value==='pan'?'grab':(value==='pick'||value==='multi')?'pointer':'crosshair';
+}
+for(const b of document.querySelectorAll('[data-mode]'))b.onclick=()=>setMode(b.dataset.mode);
+function init(incoming){
+ if(data?.token===incoming.token)return;
+ data=incoming;
+ const bytes=data.points;
+ points=new Float64Array(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
+ const n=points.length/5;
+ sx=new Float64Array(n);sy=new Float64Array(n);groups=new Array(n);colors=new Array(n);
+ selected.clear();drag=lastPick=null;tip.hidden=true;
+
+ setMode(data.gate?'lasso':'pick');
+ full=[...data.x.limits,...data.y.limits];view=full.slice();
+ const legend=$('legend');legend.replaceChildren();
+ let index=0;
+ for(const group of data.groups){
+  const end=index+group.n;
+  groups.fill(group,index,end);
+  if(group.color){
+   colors.fill(group.color,index,end);
+   if(group.name){
+    const span=document.createElement('span'),swatch=document.createElement('span');
+    swatch.className='swatch';swatch.style.backgroundColor=group.color;
+    span.append(swatch,document.createTextNode(({active:'有效',ignored:'忽略'})[group.name]||group.name));
+    legend.append(span);
+   }
+  }else{
+   const grad=document.createElement('canvas');grad.style.position='static';grad.width=256;grad.height=12;
+   const ctx=grad.getContext('2d'), ramp=ctx.createLinearGradient(0,0,256,0);
+   for(const [v,col] of data.palette)ramp.addColorStop(v,col);
+   ctx.fillStyle=ramp;ctx.fillRect(0,0,256,12);
+   const rgba=ctx.getImageData(0,0,256,1).data;
+   const palette=Array.from({length:256},(_,k)=>'rgb('+rgba.slice(k*4,k*4+3).join(',')+')');
+   let min=Infinity,max=-Infinity,lo,hi;
+   for(let i=index;i<end;i++){
+    const v=points[i*5+3];
+    if(v<min){min=v;lo=points[i*5+4]}
+    if(v>max){max=v;hi=points[i*5+4]}
+   }
+   for(let i=index;i<end;i++){
+    const v=points[i*5+3];
+    colors[i]=!isFinite(v)?'#b8b8b8':palette[max===min?128:Math.round(255*(v-min)/(max-min))];
+   }
+   if(isFinite(min))legend.append(data.label+'   '+fmt(lo),grad,fmt(hi));
+  }
+  index=end;
+ }
+ resize();
+}
+function resize(){
+ if(!data||!plot.clientWidth)return;
+ dpr=Math.min(2,devicePixelRatio||1);
+ l=plot.offsetLeft;t=plot.offsetTop;w=plot.clientWidth;h=plot.clientHeight;
+ for(const ctx of [base,pen]){
+  const c=ctx.canvas;c.width=Math.round(stage.clientWidth*dpr);c.height=Math.round(stage.clientHeight*dpr);
+  c.style.width=stage.clientWidth+'px';c.style.height=stage.clientHeight+'px';
+  ctx.setTransform(dpr,0,0,dpr,l*dpr,t*dpr);
+ }
+ initRaster();paint();size();
+}
+function axes(){
+ const ctx=base;
+ ctx.clearRect(-l,-t,stage.clientWidth,stage.clientHeight);
+ ctx.fillStyle='#f8fafc';ctx.fillRect(0,0,w,h);
+ ctx.lineWidth=1;ctx.strokeStyle='#e1e8ef';ctx.font='12px Segoe UI, sans-serif';ctx.fillStyle='#52657a';
+ for(const j of [0,2]){
+  const axis=j?data.y:data.x, a=view[j], b=view[j+1],count=j?7:Math.max(2,Math.floor(w/100));
+  if(!axis.ticks)continue;
+  const unit=(b-a)/count,pow=10**Math.floor(Math.log10(unit)),step=pow*([1,2,2.5,5,10].find(k=>k>=unit/pow)||10);
+  const start=Math.ceil(a/step);
+  for(let k=0;k<=count+1;k++){
+   const v=(start+k)*step;if(v>b)break;
+   const p=(v-a)/(b-a),x=w*p,y=h*(1-p);
+   const label=Number((axis.log?10**v:v).toPrecision(5)).toString();
+   ctx.beginPath();ctx.moveTo(j?0:x,j?y:0);ctx.lineTo(j?w:x,j?y:h);ctx.stroke();
+   ctx.textAlign=j?'right':x>w-30?'right':'center';ctx.fillText(label,j?-9:x,j?y+4:h+19,j?l-29:95);
+  }
+ }
+ ctx.font='13px Segoe UI, sans-serif';ctx.fillStyle='#20354d';ctx.textAlign='center';
+ ctx.fillText(data.x.label+(data.x.log?' · log₁₀':''),w/2,h+42,w);
+ ctx.save();ctx.translate(-l+12,h/2);ctx.rotate(-Math.PI/2);
+ ctx.fillText(data.y.label+(data.y.log?' · log₁₀':''),0,0,h);ctx.restore();
+}
+// Rasterize in one pass. Pixel rounding is confined to this layer. Hit testing
+// starts from all double-precision coordinates, including overlapping points.
+let bitmap,pixels,shades,mask,ink;
+function initRaster(){
+ ink=$('ink').getContext('2d');
+ const width=Math.ceil(w*dpr),height=Math.ceil(h*dpr);
+ ink.canvas.width=width;ink.canvas.height=height;
+ Object.assign(ink.canvas.style,{width:w+'px',height:h+'px',left:l+'px',top:t+'px'});
+ bitmap=ink.createImageData(width,height);
+ pixels=new Uint32Array(bitmap.data.buffer);
+ const little=new Uint8Array(new Uint32Array([1]).buffer)[0]===1;
+ const tmp=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+ const palette=new Map(),r=2.85*dpr,pad=Math.ceil(r+0.5);
+ mask=[];
+ for(let y=-pad;y<=pad;y++)for(let x=-pad;x<=pad;x++){
+  const a=clamp(r+0.5-Math.hypot(x,y),0,1);
+  if(a>0)mask.push([x,y,y*width+x,a]);
+ }
+ const paletteFor=color=>{
+  if(palette.has(color))return palette.get(color);
+  tmp.fillStyle=color;tmp.fillRect(0,0,1,1);
+  const [a,b,c]=tmp.getImageData(0,0,1,1).data;
+  const pack=alpha=>little?a|(b<<8)|(c<<16)|(alpha<<24):(a<<24)|(b<<16)|(c<<8)|alpha;
+  const pair=[224,40].map(op=>Uint32Array.from(mask,m=>pack(Math.round(op*m[3]))));
+  palette.set(color,pair);return pair;
+ };
+ shades=colors.map(paletteFor);
+}
+function dot(i,fade){
+ const x=Math.round(sx[i]*dpr),y=Math.round(sy[i]*dpr);
+ const {width,height}=bitmap;
+ if(x<0||x>=width||y<0||y>=height)return;
+ const offset=y*width+x,c=shades[i][fade];
+ if(x>=7&&x<width-7&&y>=7&&y<height-7){
+  for(let j=0;j<mask.length;j++)pixels[offset+mask[j][2]]=c[j];
+ }else{
+  for(let j=0;j<mask.length;j++){
+   const [u,v,delta]=mask[j];
+   if(x+u>=0&&x+u<width&&y+v>=0&&y+v<height)pixels[offset+delta]=c[j];
+  }
+ }
+}
+function paint(){
+ if(paintFrame)cancelAnimationFrame(paintFrame);paintFrame=0;
+ axes();
+ const dx=w/(view[1]-view[0]),dy=h/(view[3]-view[2]),fade=selected.size?1:0;
+ pixels.fill(0);
+ for(let i=0;i<sx.length;i++){
+  const x=points[i*5],y=points[i*5+1];
+  sx[i]=((data.x.log?Math.log10(x):x)-view[0])*dx;
+  sy[i]=(view[3]-(data.y.log?Math.log10(y):y))*dy;
+  if(sx[i]>=0&&sx[i]<=w&&sy[i]>=0&&sy[i]<=h)dot(i,fade);
+ }
+ for(const i of selected)dot(i,0);
+ ink.putImageData(bitmap,0,0);
+ if(selected.size<20){
+  ink.beginPath();ink.strokeStyle='#dc6b12';ink.lineWidth=1.8*dpr;
+  for(const i of selected){
+   ink.moveTo((sx[i]+6)*dpr,sy[i]*dpr);ink.arc(sx[i]*dpr,sy[i]*dpr,6*dpr,0,2*Math.PI);
+  }
+  ink.stroke();
+ }
+ $('count').textContent='已选 '+selected.size.toLocaleString('en-US')+' / '+sx.length.toLocaleString('en-US');
+ plot.dataset.view=view.join(',');plot.dataset.ready='true';
+}
+function schedulePaint(){if(!paintFrame)paintFrame=requestAnimationFrame(paint)}
+function changeView(x,y,factor,from=view){
+ const next=[];
+ for(const j of [0,2]){
+  const len=from[j+1]-from[j],span=full[j+1]-full[j];
+  const width=clamp(len*factor,span*1e-8,span),p=j?1-y/h:x/w;
+  const start=clamp(from[j]+p*(len-width),full[j],full[j+1]-width);
+  next.push(start,start+width);
+ }
+ view=next;schedulePaint();
+}
+const reset=()=>{view=full.slice();paint()};
+$('reset').onclick=reset;
+plot.ondblclick=reset;
+plot.addEventListener('wheel',e=>{
+ if(drag||!data||e.ctrlKey)return;
+ if(e.deltaY>0&&view.every((v,i)=>v===full[i]))return;
+ e.preventDefault();tip.hidden=true;
+ changeView(e.offsetX,e.offsetY,Math.exp(clamp(e.deltaY*(e.deltaMode?16:1)*.002,-1,1)));
+},{passive:false});
+function choose(ids,multi=false){
+ multiSelection=multi;selected=new Set(ids);paint();
+ send('streamlit:setComponentValue',{dataType:'json',value:{token:data.token,multi,ids:ids.map(i=>points[i*5+2])}});
+}
+$('clear').onclick=()=>choose([]);
+function nearest(x,y,cycle){
+ let dist=81,hits=[];
+ for(let i=0;i<sx.length;i++){
+  if(sx[i]<0||sx[i]>w||sy[i]<0||sy[i]>h)continue;
+  const d=(sx[i]-x)**2+(sy[i]-y)**2;
+  if(d<dist-1e-9){dist=d;hits=[i]}
+  else if(Math.abs(d-dist)<1e-9)hits.push(i);
+ }
+ if(!hits.length)return -1;
+ if(cycle)lastPick={first:hits[0],k:lastPick?.first===hits[0]?(lastPick.k+1)%hits.length:0};
+ return hits[lastPick?.first===hits[0]?lastPick.k:0];
+}
+function hover(x,y){
+ hoverFrame=0;if(drag)return;
+ const i=nearest(x,y,false);
+ if(i<0){tip.hidden=true;return}
+ const g=groups[i],s=g.color?g.name:data.label+' '+fmt(points[i*5+4]);
+ tip.textContent=data.names[i]+'   '+s+'\n'+data.x.label+'  '+fmt(points[i*5])+(data.y.ticks?'\n'+data.y.label+'  '+fmt(points[i*5+1]):'');
+ tip.hidden=false;tip.style.left=clamp(l+x+14,0,stage.clientWidth-tip.offsetWidth)+'px';
+ tip.style.top=Math.max(0,t+y-tip.offsetHeight-12)+'px';
+}
+function inside(x,y,poly){
+ let hit=false;
+ for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+  const [a,b]=poly[i],[c,d]=poly[j];
+  if((b>y)!==(d>y)&&x<(c-a)*(y-b)/(d-b)+a)hit=!hit;
+  if(x>=Math.min(a,c)&&x<=Math.max(a,c)&&y>=Math.min(b,d)&&y<=Math.max(b,d)&&
+    Math.abs((x-a)*(d-b)-(y-b)*(c-a))<1e-8)return true;
+ }
+ return hit;
+}
+function overlay(){
+ queued=0;pen.clearRect(-2,-2,w+4,h+4);
+ if(!drag)return;
+ const {path,start:[a,b],end:[x,y],original}=drag;
+ if(mode==='pan'){
+  for(const j of [0,2]){
+   const span=original[j+1]-original[j];
+   const z=original[j]+span*(j?(y-b)/h:(a-x)/w);
+   view[j]=clamp(z,full[j],full[j+1]-span);view[j+1]=view[j]+span;
+  }
+  paint();return;
+ }
+ if(mode==='pick'||mode==='multi')return;
+ pen.fillStyle='#1973d41a';pen.strokeStyle='#1262c0';pen.lineWidth=1.7;
+ pen.beginPath();
+ if(mode==='lasso'){pen.moveTo(a,b);for(const [u,v] of path)pen.lineTo(u,v);pen.closePath()}
+ else pen.rect(a,b,x-a,y-b);
+ pen.fill();pen.stroke();
+}
+const locationOf=e=>[clamp(e.offsetX,0,w),clamp(e.offsetY,0,h)];
+plot.onpointerdown=e=>{
+ if(drag||!data||e.button!==0)return;
+ if(paintFrame)paint();
+ plot.setPointerCapture(e.pointerId);tip.hidden=true;
+ const start=locationOf(e);drag={start,end:start,path:[start],pointer:e.pointerId,original:view.slice()};
+};
+plot.onpointermove=e=>{
+ if(!data)return;
+ const p=locationOf(e);
+ if(!drag){
+  cancelAnimationFrame(hoverFrame);hoverFrame=requestAnimationFrame(()=>hover(...p));return;
+ }
+ if(drag.pointer!==e.pointerId)return;
+ drag.end=p;drag.path.push(p);if(!queued)queued=requestAnimationFrame(overlay);
+};
+plot.onpointerleave=()=>{cancelAnimationFrame(hoverFrame);tip.hidden=true};
+plot.onpointercancel=()=>{drag=null;overlay()};
+plot.onkeydown=e=>{if(e.key==='Escape'){drag=null;overlay();choose([])}};
+plot.onpointerup=e=>{
+ if(!drag||e.pointerId!==drag.pointer)return;
+ const {start:[a,b],path}=drag,[x,y]=locationOf(e);
+ if(queued)cancelAnimationFrame(queued);queued=0;
+ drag.end=[x,y];if(mode==='pan')overlay();
+ drag=null;overlay();path.push([x,y]);
+ const small=path.every(([u,v])=>Math.abs(u-a)<4&&Math.abs(v-b)<4);
+ if(small||mode==='pick'||mode==='multi'){
+  const i=nearest(x,y,true);
+  if(i<0)return;
+  if(mode==='multi'||e.shiftKey){
+   const next=new Set(!e.shiftKey&&!multiSelection&&selected.size>1?[]:selected);
+   if(next.has(i))next.delete(i);else next.add(i);
+   choose(Array.from(next),true);
+  }else choose([i]);
+  return;
+ }
+ if(mode==='pan')return;
+ const left=Math.min(a,x),right=Math.max(a,x),top=Math.min(b,y),bottom=Math.max(b,y);
+ if(mode==='zoom'){
+  if(right-left<4||bottom-top<4)return;
+  const u=v=>view[0]+v/w*(view[1]-view[0]),z=v=>view[3]-v/h*(view[3]-view[2]);
+  if((view[1]-view[0])/(full[1]-full[0])>1e-8&&(view[3]-view[2])/(full[3]-full[2])>1e-8)
+    view=[u(left),u(right),z(bottom),z(top)];
+  paint();return;
+ }
+ const poly=mode==='box'?[[left,top],[right,top],[right,bottom],[left,bottom]]:path;
+ let x0=w,x1=0,y0=h,y1=0;
+ for(const [u,v] of poly){x0=Math.min(x0,u);x1=Math.max(x1,u);y0=Math.min(y0,v);y1=Math.max(y1,v)}
+ const ids=[];
+ // V8 Plotly c2p rounds the projected coordinates to 0.01 CSS px.
+ // Keep this boundary convention separate from the display raster and raw data.
+ for(let i=0;i<sx.length;i++){
+  const u=Math.round(sx[i]*100)/100,v=Math.round(sy[i]*100)/100;
+  if(u>=x0&&u<=x1&&v>=y0&&v<=y1&&(mode==='box'||inside(u,v,poly)))ids.push(i);
+ }
+ choose(ids);
+};
+window.addEventListener('message',e=>{if(e.source===parent&&e.data.type==='streamlit:render')init(e.data.args)});
+new ResizeObserver(resize).observe(stage);
+send('streamlit:componentReady',{apiVersion:1});size();
+</script></body></html>

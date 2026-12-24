@@ -6,6 +6,43 @@ from tqdm.auto import tqdm
 
 from .parallel import ordered_map, worker_count
 
+
+# Bound temporary window matrices independently of the spectrum length.
+_WINDOW_ELEMENTS = 262144
+
+
+def _centered_statistic(values, width, centers, statistic, workers=1):
+    """Batch full windows, keeping the original clipped windows at both ends."""
+    radius = width // 2
+    result = np.empty(centers.size, dtype=np.float64)
+    first = last = 0
+    if width <= values.size and np.isfinite(values).all():
+        first, last = np.searchsorted(centers, (radius, values.size - radius))
+        windows = np.lib.stride_tricks.sliding_window_view(values, width)
+        step = max(1, _WINDOW_ELEMENTS // width)
+        def apply(start):
+            stop = min(start + step, last)
+            # Integer indexing makes a private copy. The reducers can partition
+            # their input without affecting the spectrum or overlapping windows.
+            block = windows[centers[start:stop] - radius]
+            result[start:stop] = statistic(block, axis=1)
+        # Anchor/output ranges are independent. Keep exactly the same partitions.
+        for _ in ordered_map(apply, range(first, last, step), workers):
+            pass
+    for edge in (range(first), range(last, centers.size)):
+        for j in edge:
+            i = int(centers[j])
+            result[j] = statistic(values[max(0, i - radius):i + radius + 1], axis=None)
+    return result
+
+
+def _median_deviation(block, axis):
+    med = np.median(block, axis=axis, keepdims=axis is not None)
+    deviation = block - med
+    np.abs(deviation, out=deviation)
+    return np.median(deviation, axis=axis, overwrite_input=True)
+
+
 def filter_spectrum(
     spec: oms.MSSpectrum,
     baseline_window: int = 101,
@@ -16,6 +53,7 @@ def filter_spectrum(
     return_snr: bool = False,
     baseline_stride: int = 10,  
     dtype=np.float32,
+    stat_workers=1,
 ):
     output_dtype = np.dtype(dtype)
     if output_dtype.kind != "f":
@@ -46,45 +84,24 @@ def filter_spectrum(
     n = intensity.size
     eps = 1e-12
 
-    if baseline_stride == 1:
-        baseline = np.empty(n, dtype=np.float64)
-        hw_b = baseline_window // 2
-        for i in range(n):
-            left = max(0, i - hw_b)
-            right = min(n, i + hw_b + 1)
-            baseline[i] = np.quantile(intensity[left:right], baseline_quantile)
-    else:
-        anchor_idx = np.arange(0, n, baseline_stride, dtype=np.int64)
-        if anchor_idx[-1] != n - 1:
-            anchor_idx = np.append(anchor_idx, n - 1)
+    def quantile(block, axis):
+        return np.quantile(block, baseline_quantile, axis=axis, overwrite_input=axis is not None)
 
-        anchor_baseline = np.empty(anchor_idx.size, dtype=np.float64)
-        hw_b = baseline_window // 2
+    anchor_idx = np.arange(0, n, baseline_stride, dtype=np.int64)
+    if anchor_idx[-1] != n - 1:
+        anchor_idx = np.append(anchor_idx, n - 1)
 
-        for j, i in enumerate(anchor_idx):
-            left = max(0, i - hw_b)
-            right = min(n, i + hw_b + 1)
-            anchor_baseline[j] = np.quantile(intensity[left:right], baseline_quantile)
-
+    baseline = _centered_statistic(intensity, baseline_window, anchor_idx, quantile, stat_workers)
+    if baseline_stride != 1:
         baseline = np.interp(
             np.arange(n, dtype=np.float64),
             anchor_idx.astype(np.float64),
-            anchor_baseline
+            baseline
         )
 
     residual = intensity - baseline
-    noise = np.empty(n, dtype=np.float64)
-    hw_n = noise_window // 2
-
-    for i in range(n):
-        left = max(0, i - hw_n)
-        right = min(n, i + hw_n + 1)
-        local_res = residual[left:right]
-
-        med = np.median(local_res)
-        mad = np.median(np.abs(local_res - med))
-        sigma = 1.4826 * mad
-        noise[i] = max(sigma, eps)
+    mad = _centered_statistic(residual, noise_window, np.arange(n), _median_deviation, stat_workers)
+    noise = np.maximum(1.4826 * mad, eps)
 
     signal = residual.copy()
     if not keep_negative:
@@ -117,7 +134,45 @@ def filter_spectrum(
         return out_spec, snr
     return out_spec
 
+def _sparse_median(data, width):
+    """Return the exact central rank along time for nonnegative EIC intensities."""
+    rows, columns = data.shape
+    radius = width // 2
+    result = np.zeros(data.shape, dtype=data.dtype)
+    # Limit each worker's prefix sums and index arrays, even for wide EIC blocks.
+    cols_per_block = max(1, _WINDOW_ELEMENTS // (rows + 2 * radius))
+    batch = max(1, _WINDOW_ELEMENTS // width)
+    for first in range(0, columns, cols_per_block):
+        source = data[:, first:first + cols_per_block]
+        # ndimage's default reflect mode repeats the sample at each boundary.
+        padded = np.empty((source.shape[1], rows + 2 * radius), dtype=data.dtype)
+        padded[:, radius:-radius] = source.T
+        padded[:, :radius] = source[:radius][::-1].T
+        padded[:, -radius:] = source[-radius:][::-1].T
+
+        counts = np.empty((padded.shape[0], padded.shape[1] + 1), dtype=np.int32)
+        counts[:, 0] = 0
+        np.cumsum(padded != 0, axis=1, dtype=np.int32, out=counts[:, 1:])
+        # A strict majority of zeros fixes the median at zero. For all other
+        # windows select exactly the same order statistic as ndimage.
+        col, row = np.nonzero(counts[:, width:] - counts[:, :-width] > radius)
+        windows = np.lib.stride_tricks.sliding_window_view(padded, width, axis=1)
+        for start in range(0, len(col), batch):
+            sl = slice(start, start + batch)
+            samples = windows[col[sl], row[sl]]
+            samples.partition(radius, axis=1)
+            result[row[sl], first + col[sl]] = samples[:, radius]
+    return result
+
+
 def _filter(data:np.ndarray, size:int = 10, filter = median_filter, **filter_kwargs):
+    if (filter is median_filter and not filter_kwargs
+            and type(data) is np.ndarray and data.ndim == 2
+            and data.dtype in (np.dtype(np.float32), np.dtype(np.float64))
+            and isinstance(size, (int, np.integer)) and 3 <= size <= data.shape[0]
+            and size % 2 and data.shape[0] < 2**30
+            and np.isfinite(data).all() and not np.signbit(data).any()):
+        return _sparse_median(data, int(size))
     return filter(data, size = (size, 1), **filter_kwargs)
 
 
@@ -372,19 +427,47 @@ def denoise_cell_features(
     non_cell = (~cell_mask).astype(np.float64)[:, None]
     count = uniform_filter1d(non_cell, size=noise_window, axis=0, mode="constant", cval=0.0) * noise_window
 
+    native = None
+    if baseline_filter is median_filter and not filter_kwargs:
+        from ._denoise_fast import prepare
+        native = prepare(X, cell_mask, window_slices, count, baseline_window, noise_window)
+
     def extract_block(col_start):
         col_stop = min(col_start + feature_block_size, n_features)
         local_refs = reference_indices[(reference_indices >= col_start) & (reference_indices < col_stop)] - col_start
         X_block = X[:, col_start:col_stop]
-        baseline = _filter(
-            X_block,
-            size=baseline_window,
-            filter=baseline_filter,
-            **filter_kwargs,
-        )
-        residual = X_block - baseline
+        fast_block = native.residual(X_block, baseline_full is not None) if native else None
+        if fast_block is None:
+            baseline = _filter(X_block, size=baseline_window, filter=baseline_filter, **filter_kwargs)
+            residual = X_block - baseline
+        else:
+            residual, baseline = fast_block
         if baseline_full is not None:
             baseline_full[:, col_start:col_stop] = baseline
+
+        # Keep NumPy's original reduction order for the global noise fallback.
+        background = residual[~cell_mask]
+        if background.shape[0] > 1:
+            global_noise = np.nanstd(background, axis=0, ddof=1)
+        elif "noise_exclusion_mask" in windows:
+            global_noise = np.full(col_stop - col_start, reference_noise_floor)
+        else:
+            global_noise = np.nanstd(residual, axis=0)
+            global_noise[local_refs] = 0
+        ref_global_noise = global_noise[local_refs]
+        global_noise[local_refs] = np.where(ref_global_noise > eps, ref_global_noise, reference_noise_floor)
+        global_noise = np.maximum(global_noise, eps)
+
+        if fast_block is not None:
+            measured = native.measure(residual, global_noise, noise_full is not None, apex_frames is not None)
+            if measured is not None:
+                target = slice(col_start, col_stop)
+                cell_matrix[:, target], feature_snr[:, target] = measured[:2]
+                if apex_frames is not None:
+                    apex_frames[:, target] = measured[2]
+                if noise_full is not None:
+                    noise_full[:, target] = measured[3]
+                return
 
         sum_ = uniform_filter1d(
             residual * non_cell,
@@ -407,17 +490,6 @@ def denoise_cell_features(
         )
         noise = np.sqrt(np.maximum(variance, 0.0))
 
-        background = residual[~cell_mask]
-        if background.shape[0] > 1:
-            global_noise = np.nanstd(background, axis=0, ddof=1)
-        elif "noise_exclusion_mask" in windows:
-            global_noise = np.full(col_stop - col_start, reference_noise_floor)
-        else:
-            global_noise = np.nanstd(residual, axis=0)
-            global_noise[local_refs] = 0
-        ref_global_noise = global_noise[local_refs]
-        global_noise[local_refs] = np.where(ref_global_noise > eps, ref_global_noise, reference_noise_floor)
-        global_noise = np.maximum(global_noise, eps)
         noise = np.where(
             (count > 1) & (noise > eps), noise, global_noise[None, :]
         )
