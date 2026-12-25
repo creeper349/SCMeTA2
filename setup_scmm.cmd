@@ -172,7 +172,18 @@ Write-Host "[SCMeTA] Python: $python"
 Write-Host "[SCMeTA] Missing or incompatible packages: $($missing.Count)"
 Write-Host "[SCMeTA] Optional Thermo RAW reader ready: $rawReady"
 function Show-SpectrumBackend {
-    & $python -B -c "from scMM.file._acceleration import native_kernels; print('[SCMeTA] Spectrum backend:', 'C/Cython' if native_kernels() is not None else 'Python')"
+    $probe = @'
+from scMM.file._acceleration import native_kernels
+from scMM.util._denoise_fast import status
+kernels, denoise = native_kernels(), status()
+batch = getattr(kernels, 'ScanBatch', None)
+threaded = all(hasattr(batch, name) for name in ('eic', 'prepare_sum', 'add_tile'))
+print('[SCMeTA] Spectrum backend:', 'C/Cython' if kernels else 'Python')
+print('[SCMeTA] Threaded scan kernels:', 'ready' if threaded else 'unavailable')
+print('[SCMeTA] Denoising:', 'Python' if not denoise['enabled'] else
+      'C + AVX2' if denoise['avx2'] and denoise['mode'] == 'asm' else 'C')
+'@
+    & $python -B -c $probe
     if ($LASTEXITCODE -ne 0) { throw 'Could not load the spectrum backend. Review the error above.' }
 }
 if ($checkOnly) {

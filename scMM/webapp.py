@@ -1214,6 +1214,7 @@ def page_data():
             metadata_path=metadata,
             file_ranges=file_ranges,
             reference_mz=[],
+            parallel_workers=1,
             backend="native" if accelerated and available_native else "python",
         )
         return run_processing_job(config, workflow=graph, workflow_assets=assets, progress_callback=progress)

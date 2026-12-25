@@ -165,11 +165,11 @@ def _expire():
 
 
 @contextmanager
-def _runner(workflow):
+def _runner(workflow, default=None):
+    from .processing_graph import uses_compute_threads
+
     global _service, _idle
-    threaded = isinstance(workflow, dict) and any(
-        node.get("parameters", {}).get("compute_threads", 1) != 1 for node in workflow.get("nodes", ())
-    )
+    threaded = isinstance(workflow, dict) and uses_compute_threads(workflow.get("nodes", ()), default)
     # A simultaneous GUI session gets its own tree, including its own stop button.
     if not threaded or not _lease.acquire(blocking=False):
         yield _run_worker
@@ -231,7 +231,7 @@ def extract(config, workflow, assets, progress):
             (scratch / f"asset-{index}").write_bytes(content)
         request = dict(config=asdict(replace(config, output_path=str(staged))), workflow=workflow,
                        assets=list(assets), destination=str(output.parent.resolve()))
-        with _runner(workflow) as run:
+        with _runner(workflow, config.parallel_workers) as run:
             run(request, scratch, progress)
             progress.check()
             data = CyESIData.read(staged)

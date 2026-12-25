@@ -52,7 +52,8 @@ def read_mass_axis(content, *, spectrum=False):
     return values[:, 0], values[:, 1]
 
 
-def resolve_mass_axis(axis, mz_range, *, dtype, snr, resolution, prominence_ratio, distance):
+def resolve_mass_axis(axis, mz_range, *, dtype, snr, resolution, prominence_ratio, distance,
+                      stat_workers=1, backend="auto"):
     masses, intensities = axis
     masses = np.asarray(masses, dtype=np.float64)
     if masses.ndim != 1 or not np.isfinite(masses).all() or np.any(masses <= 0):
@@ -74,9 +75,9 @@ def resolve_mass_axis(axis, mz_range, *, dtype, snr, resolution, prominence_rati
     spectrum = oms.MSSpectrum()
     spectrum.setMSLevel(1)
     spectrum.set_peaks((masses, intensities))
-    filtered = filter_spectrum(spectrum, snr_threshold=snr, dtype=dtype)
+    filtered = filter_spectrum(spectrum, snr_threshold=snr, dtype=dtype, stat_workers=stat_workers)
     peaks, _ = extract_peaks(filtered, dtype=dtype, mz_dtype=np.float64, prominence_ratio=prominence_ratio,
-                             distance=distance, resolution_200=resolution)
+                             distance=distance, resolution_200=resolution, backend=backend)
     if not len(peaks):
         raise ValueError("No peaks were detected in the uploaded summed spectrum.")
     return np.unique(peaks), (masses, intensities)

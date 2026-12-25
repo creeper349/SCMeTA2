@@ -87,7 +87,7 @@
     "data.spectrum_snr": {"default": 10.0, "help": "叠加总谱寻峰所需的最小信噪比。"},
     "data.prominence": {"default": 0.0, "help": "峰突出度相对强度；0 表示由算法自动确定。"},
     "data.peak_distance": {"default": 3, "help": "总谱相邻候选峰之间的最小采样点数。"},
-    "data.compute_threads": {"default": 1, "help": "每个进程内并行计算，单文件也可开启。自动模式按可用 CPU、内存和任务量分配线程。"},
+    "data.compute_threads": {"default": 0, "help": "每个进程内并行计算，单文件也可开启。自动模式按可用 CPU、内存和任务量分配线程。"},
     "data.denoise_execution": {"default": "auto", "help": "自动模式在开启计算线程且流程和内存允许时，在 EIC 进程中直接降噪。也可优先使用该方式或选择独立的降噪进程。"},
     "data.block_size": {"default": 256, "help": "分块提取特征时每块处理的特征数，影响内存和速度。"},
     "data.create_qc": {"default": true, "help": "处理结束时是否同时生成质量控制 PDF。"},

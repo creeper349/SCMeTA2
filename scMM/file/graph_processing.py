@@ -249,7 +249,7 @@ class ProcessingRun:
         self.workers = workers if workers is not None else FileWorkers(config, directory)
         self.worker_counts = {}
         self.thread_counts = {}
-        self.compute_threads = worker_count(config.parallel_workers)
+        self.compute_threads = worker_count(config.parallel_workers if config.parallel_workers is not None else 1)
         self.tic_source = None
         self.node_id = None
         self.reader_threads = min(4, worker_count(0))
@@ -265,16 +265,15 @@ class ProcessingRun:
             self.worker_counts[self.node_id] = count
         if not jobs:
             return
-        setting = params.get("compute_threads", 1)
-        if setting == 1 and count == 1:
-            setting = self.config.parallel_workers
+        setting = params["compute_threads"]
         self.compute_threads = params.get("_threads") or thread_limit(setting, count)
         needs_profile = method == "_sum_file" or (method.startswith("_trace") and
                         (params["extraction_method"] != "centroid" or not params["reuse_file_centroids"]
                          or params["overlap_deconvolution"]))
         if needs_profile and self.compute_threads > 1 and any(p.suffix.lower() == ".raw" for p in jobs):
             # Leave space for the C# producer while a previous block is being computed.
-            self.compute_threads = min(self.compute_threads, max(1, worker_count(0) // count - 4))
+            readers = min(4, setting or 4)
+            self.compute_threads = min(self.compute_threads, max(1, worker_count(0) // count - readers))
         if self.node_id is not None:
             self.thread_counts[self.node_id] = self.compute_threads
         if count > 1:
@@ -296,17 +295,18 @@ class ProcessingRun:
 
             yield path, getattr(self, method)(path, *args, report=local)
 
-    def source(self, path, frames, report, *, centroids=False, reference=None):
+    def source(self, path, frames, report, *, centroids=False, reference=None, threads=0):
         self.active_path = path
         selection = ranges_for_file(path, self.config.file_ranges, rt_range=self.config.rt_range,
                                     frame_range=self.config.frame_range)
+        reader_limit = min(self.reader_threads, threads or self.reader_threads)
         if path != self.current_path:
             if self.current_path is not None:
                 self.release_source()
                 _release_memory_to_os()
             report(0., f"读取质谱文件 · {path.name}")
             experiment = (open_batch(path, centroids=centroids, report=report, reference=reference,
-                                     workers=self.reader_threads)
+                                     workers=reader_limit)
                           if path.suffix.lower() == ".raw" else None)
             if experiment is None:
                 experiment, meta = load_single_file(str(path), format="auto", msconvert_path=self.config.msconvert_path or None)
@@ -315,6 +315,8 @@ class ProcessingRun:
             self.experiment, self.current_path = experiment, path
             report(.35, f"{path.name} · {experiment.getNrSpectra()} 帧")
             self.records[path] = {**meta, "source_file": path.name, "path": str(path.resolve())}
+        elif isinstance(self.experiment, RawExperiment):
+            self.experiment.set_worker_limit(reader_limit)
         calibration_key = (path, frames.lockmass, frames.resolution)
         if frames.lockmass is not None and calibration_key not in self.calibrations:
             self.calibrations[calibration_key] = fit_lockmass(self.experiment, frames.lockmass, path, selection,
@@ -323,8 +325,8 @@ class ProcessingRun:
         return self.experiment, {**selection, "include_ms2": not frames.exclude_ms2,
                                  "lockmass_factors": correction_factors(self.calibrations.get(calibration_key))}
 
-    def _sum_file(self, path, frames, selected, points, tic_threads=0, *, report):
-        experiment, selection = self.source(path, frames, lambda x, msg: report(.12 * x, msg))
+    def _sum_file(self, path, frames, selected, points, tic_threads=0, threads=0, *, report):
+        experiment, selection = self.source(path, frames, lambda x, msg: report(.12 * x, msg), threads=threads)
         if tic_threads and isinstance(experiment, RawExperiment):
             if experiment.start_tic(selected, tic_threads, include_ms2=not frames.exclude_ms2,
                                     frame_range=selection["frame_range"], rt_range=selection["rt_range"]):
@@ -361,13 +363,13 @@ class ProcessingRun:
                         raise ValueError(f"No confirmed cell frames are available in {path.name}.")
                     continue
             tic_threads = 0
-            if (self.tic_source is frames and path == frames.files[0] and selected
+            if (params["compute_threads"] != 1 and self.tic_source is frames and path == frames.files[0] and selected
                     and path.suffix.lower() == ".raw"):
                 count = self.workers.limit(params["file_workers"], files)
                 if count == len(files):
-                    lanes = min(4, worker_count(0) // count) + thread_limit(params.get("compute_threads", 1), count)
+                    lanes = min(4, worker_count(0) // count) + thread_limit(params["compute_threads"], count)
                     tic_threads = max(0, min(4, worker_count(0) - count * lanes))
-            jobs[path] = (frames, selected, params["resample_points_per_fwhm"], tic_threads)
+            jobs[path] = (frames, selected, params["resample_points_per_fwhm"], tic_threads, params["compute_threads"])
         for path, (grid, intensity) in self._files("_sum_file", jobs, params, report):
             if per_file:
                 combined[path] = Spectrum(grid, intensity, method, frames.resolution)
@@ -387,7 +389,7 @@ class ProcessingRun:
         profile = oms.MSSpectrum()
         profile.setMSLevel(1)
         profile.set_peaks((spectrum.mz, spectrum.intensity))
-        threads = thread_limit(params.get("compute_threads", 1), 1)
+        threads = thread_limit(params["compute_threads"], 1)
         if params.get("compute_threads") == 0:
             threads = min(6, threads)
         self.thread_counts[self.node_id] = threads
@@ -427,7 +429,7 @@ class ProcessingRun:
                 and frames.lockmass is None and not params["overlap_deconvolution"]):
             reference = (target.mz, traces.ppm)
         experiment, selection = self.source(path, frames, lambda x, msg: report(.12 * x, msg),
-                                            centroids=use_tables, reference=reference)
+                                            centroids=use_tables, reference=reference, threads=params["compute_threads"])
         if isinstance(experiment, RawExperiment):
             if preview:
                 experiment.finish_tic()
@@ -529,11 +531,6 @@ class ProcessingRun:
                         args = self._quantification_job(path, item, meta, traces, windows, denoise_params, max_zero)
                         self.workers.start_quantification(path, args, threads)
 
-        if (not isinstance(axis, dict) and axis.source == "reference" and len(axis.mz) <= 4
-                and params["extraction_method"] == "centroid" and params["reuse_file_centroids"]
-                and frames.lockmass is None and not params["overlap_deconvolution"]
-                and all(p.suffix.lower() == ".raw" for p in files)):
-            params = dict(params, _threads=1)
         for i, (path, result) in enumerate(self._files(method, jobs, params, report, on_result=on_result)):
             traces.frames[path], traces.metadata[path], qc = result[:3]
             if traces.quantified is not None:
@@ -727,7 +724,7 @@ class ProcessingRun:
                 path, item, traces.metadata[path], traces, windows, params, max_zero_fraction)
         if traces.denoise_threads:
             params = dict(params, _threads=traces.denoise_threads)
-        elif params.get("compute_threads", 1) != 1:
+        elif params["compute_threads"] != 1:
             count = self.workers.limit(params["file_workers"], jobs)
             threads = denoise_threads(params, count, max(len(traces.axis_for(p).mz) for p in jobs),
                                       max(len(traces.metadata[p]) for p in jobs))
@@ -936,12 +933,9 @@ def _execute_plan(plan, context, files, common, *, batch, report):
     output_source = frame_source(feature_frames)
     feature_node = nodes[denoise_inputs["eic"]][0]
     feature_params = {**NODE_DEFAULTS, **common, **feature_node.get("parameters", {})}
-    prefetch = (context.save_preview and feature_params["file_workers"] != 1
-                and feature_params["extraction_method"] == "centroid" and feature_params["reuse_file_centroids"]
-                and not feature_params["overlap_deconvolution"])
-    threaded = any(n.get("parameters", {}).get("compute_threads", 1) != 1 for n, _ in plan)
-    if (threaded and context.save_preview and feature_params["extraction_method"] == "centroid"
-            and feature_params["reuse_file_centroids"] and not feature_params["overlap_deconvolution"]):
+    prefetch = (context.save_preview and feature_params["extraction_method"] == "centroid"
+                and feature_params["reuse_file_centroids"] and not feature_params["overlap_deconvolution"])
+    if prefetch and feature_params["compute_threads"] != 1:
         context.tic_source = output_source
     want_inline = _prefer_inline(denoise_params, feature_params)
     pipeline_enabled = (pipeline_enabled and (denoise_workers != 1 or want_inline)
@@ -984,11 +978,12 @@ def _execute_plan(plan, context, files, common, *, batch, report):
             elif kind in {"import_spectrum", "import_mz"}:
                 value = context.import_axis(key, kind == "import_spectrum", output_source)
             elif kind == "pick_mz":
-                if prefetch and feature_eic["mz"] == key:
-                    path = output_source.files[0]
-                    selection = ranges_for_file(path, context.config.file_ranges, rt_range=context.config.rt_range,
-                                                frame_range=context.config.frame_range)
-                    context.workers.prefetch_tic(path, not output_source.exclude_ms2, selection)
+                if prefetch and feature_params["file_workers"] != 1 and feature_eic["mz"] == key:
+                    if context.tic_source is not None:
+                        path = output_source.files[0]
+                        selection = ranges_for_file(path, context.config.file_ranges, rt_range=context.config.rt_range,
+                                                    frame_range=context.config.frame_range)
+                        context.workers.prefetch_tic(path, not output_source.exclude_ms2, selection)
                     if (pipeline_enabled and not want_inline and plan[i + 1][0] is feature_node
                             and not isinstance(inputs["spectrum"], dict)
                             and context.workers.limit(feature_params["file_workers"], output_source.files) > 1):

@@ -8,6 +8,7 @@ from .file_workers import FileWorkers
 from ..overlap_settings import validate_fit_settings
 from ..processing_graph import (
     COMMON_PARAMETERS, EIC_DEFAULTS, NODE_DEFAULTS, config_json, execution_order, read_workflow,
+    uses_compute_threads,
 )
 
 
@@ -65,13 +66,15 @@ def graph_output(config, graph, assets, metadata, report, *, batch):
     if missing := imported - assets.keys():
         raise ValueError(f"Select a file for each active import node: {', '.join(sorted(missing))}.")
     common = {**EIC_DEFAULTS, **{name: getattr(config, name) for name in COMMON_PARAMETERS}, **graph.get("parameters", {})}
+    if config.parallel_workers is not None:
+        common["compute_threads"] = config.parallel_workers
     with TemporaryDirectory(prefix="scmm-workflow-") as directory, ExitStack() as tasks:
         workers = FileWorkers(config, Path(directory))
         try:
             _start_workers(workers, plan, files, common, batch=batch)
             from .graph_processing import ProcessingRun, _execute_plan
 
-            if any(n.get("parameters", {}).get("compute_threads", 1) != 1 for n, _ in plan):
+            if uses_compute_threads((n for n, _ in plan), config.parallel_workers):
                 from concurrent.futures import ThreadPoolExecutor
 
                 tasks.enter_context(ThreadPoolExecutor(1, thread_name_prefix="scmeta-import")).submit(_warm_libraries)

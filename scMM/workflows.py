@@ -77,9 +77,10 @@ class ProcessingConfig:
     reference_snr_threshold: float | None = None
     reference_noise_floor: float = DEFAULT_REFERENCE_NOISE_FLOOR
     exclude_ms2: bool = True
-    parallel_workers: int = 1
+    parallel_workers: int | None = None
     centroid_profile: dict | None = None
     backend: str = "auto"
+    serial_steps: tuple[str, ...] = ()
 
 
 def run_processing(
@@ -91,9 +92,13 @@ def run_processing(
 ):
     """Extract a CyESI dataset and report GUI-friendly progress."""
     from .file._acceleration import native_kernels
+    from .file.compute import thread_limit
     from .util.parallel import worker_count
 
-    workers = worker_count(config.parallel_workers)
+    if config.parallel_workers is None:
+        workers = 1 if workflow is not None else thread_limit(0, 1)
+    else:
+        workers = worker_count(config.parallel_workers)
     backend = "native" if native_kernels(config.backend) is not None else "python"
 
     def report(fraction, message):
@@ -187,6 +192,7 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         "max_zero_fraction": config.max_zero_fraction,
         "feature_block_size": config.feature_block_size,
         "parallel_workers": config.parallel_workers,
+        "serial_steps": config.serial_steps,
         "backend": config.backend,
         "msconvert_path": config.msconvert_path or None,
         "rt_range": config.rt_range,

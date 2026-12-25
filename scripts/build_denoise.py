@@ -11,6 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "scMM" / "util"
 
 
+def _probe(binary, *, check=False):
+    code = """import ctypes, sys
+dll = ctypes.CDLL(sys.argv[1])
+dll.has_avx2, dll.subtract_baseline, dll.measure_windows
+sys.exit(dll.denoise_abi() != 1)
+"""
+    return subprocess.run([sys.executable, "-I", "-B", "-c", code, binary], check=check,
+                          stderr=None if check else subprocess.DEVNULL).returncode == 0
+
+
 def zig_path():
     if path := shutil.which("zig"):
         return Path(path)
@@ -27,11 +37,12 @@ def main():
     if sysconfig.get_platform() != "win-amd64":
         parser.error("Native denoising requires 64-bit Windows on x86.")
     sources = [SRC / "_denoise_native.c", SRC / "_denoise_step.S"]
-    inputs = [*sources, SRC / "_denoise_median.h", Path(__file__)]
+    inputs = [*sources, SRC / "_denoise_median.h"]
     destination = SRC / "_denoise_native.dll"
-    if args.ensure and destination.exists() and all(
-            path.stat().st_mtime <= destination.stat().st_mtime for path in inputs):
-        return
+    if args.ensure and destination.is_file():
+        built = destination.stat().st_mtime_ns
+        if all(path.stat().st_mtime_ns <= built for path in inputs) and _probe(destination):
+            return
     zig = (args.zig or zig_path()).resolve()
     if args.ensure and not args.zig and not zig.is_file():
         cache = ROOT / ".setup-cache" / "spectra"
@@ -46,6 +57,7 @@ def main():
     subprocess.run([zig, "cc", "-shared", "-O3", "-mcpu=baseline", "-fno-fast-math",
                     "-ffp-contract=off", "-DNDEBUG", *sources, "-o", binary],
                    check=True, cwd=build)
+    _probe(binary, check=True)
     binary.replace(destination)
     print(f"Installed {destination}")
 

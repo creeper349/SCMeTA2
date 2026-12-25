@@ -131,6 +131,11 @@ class RawExperiment:
                 self.centroids.update(zip(np.asarray(block.Numbers), _peaks(block, "" if self._v12 else "Centroid")))
             yield block
 
+    def set_worker_limit(self, count):
+        """Apply the next node's limit without reopening the file or discarding its index."""
+        if self._v12 and hasattr(self.reader, "WorkerLimit"):
+            self.reader.WorkerLimit = count
+
     @property
     def reader_status(self):
         if not self._v12:

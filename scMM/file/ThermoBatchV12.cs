@@ -135,7 +135,7 @@ namespace Scmeta.V12.Raw
     {
         private readonly IRawFileThreadManager manager;
         private readonly IRawDataPlus file;
-        private readonly int workers;
+        public int WorkerLimit { get; set; }
         private readonly double[] targets;
         private readonly double ppm;
         private volatile bool lite;
@@ -145,7 +145,7 @@ namespace Scmeta.V12.Raw
 
         public Reader(string path, int workers, double[] targets, double ppm)
         {
-            this.workers = Math.Min(16, Math.Max(1, workers));
+            WorkerLimit = workers;
             this.targets = targets;
             this.ppm = ppm;
             manager = RawFileReaderAdapter.ThreadedFileFactory(path);
@@ -258,7 +258,7 @@ namespace Scmeta.V12.Raw
         private void Decode(Batch batch, Action<IRawDataPlus, int, Batch, int> read)
         {
             int count = batch.Numbers.Length;
-            int lanes = Math.Min(workers, Math.Max(1, (count + 15) / 16));
+            int lanes = Math.Min(Math.Min(16, Math.Max(1, WorkerLimit)), Math.Max(1, (count + 15) / 16));
             batch.Workers = lanes;
             Action<IRawDataPlus, int, int> decode = (raw, start, stop) =>
             {

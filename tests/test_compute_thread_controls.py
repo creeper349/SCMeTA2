@@ -9,14 +9,14 @@ from scMM.workflow_ui import _load_config, _reusable_workflow
 
 
 @pytest.mark.parametrize("template", WORKFLOW_TEMPLATES)
-def test_compute_threads_round_trip_for_legacy_workflows(template):
+def test_compute_threads_default_to_auto_and_round_trip(template):
     graph = resolve_node_settings(workflow_template(template), {})
     expected = {}
     for node in graph["nodes"]:
         params = node["parameters"]
         if node["kind"] in {"sum_spectra", "sum_file_spectra", "pick_mz", "eic", "denoise"}:
-            assert params["compute_threads"] == 1
-            params["compute_threads"] = len(expected) * 2
+            assert params["compute_threads"] == 0
+            params["compute_threads"] = 1 if node["id"] == "spectrum" else len(expected) * 2
         else:
             assert "compute_threads" not in params
         if node["kind"] == "denoise":
@@ -53,21 +53,33 @@ page_data()
 
     def select(node):
         app.selectbox(key="workflow_selected").set_value(node).run()
-        return app.selectbox(key=f"workflow_node_0_{node}_thread_mode")
+        return app.toggle(key=f"workflow_node_0_{node}_thread_enabled")
 
     def settings(node):
         return next(n["parameters"] for n in app.session_state.workflow_graph["nodes"] if n["id"] == node)
 
-    select("features").set_value("manual").run()
+    for node in ("reference_eic", "spectrum", "candidates", "features", "denoise"):
+        assert settings(node)["compute_threads"] == 0
+    assert select("features").value
+    app.selectbox(key="workflow_node_0_features_thread_mode").set_value("manual").run()
     app.number_input(key="workflow_node_0_features_compute_threads").set_value(4).run()
     assert settings("features")["compute_threads"] == 4
     assert settings("features")["file_workers"] == 1
-    select("candidates").set_value("auto").run()
-    assert settings("candidates")["compute_threads"] == 0
-    assert select("features").value == "manual"
+    select("features").set_value(False).run()
+    assert settings("features")["compute_threads"] == 1
+    assert settings("reference_eic")["compute_threads"] == 0
+    assert "workflow_node_0_features_thread_mode" not in [w.key for w in app.selectbox]
+    select("candidates").set_value(False).run()
+    assert settings("candidates")["compute_threads"] == 1
+    assert not select("features").value
+    app.toggle(key="workflow_node_0_features_thread_enabled").set_value(True).run()
+    assert settings("features")["compute_threads"] == 4
+    assert app.selectbox(key="workflow_node_0_features_thread_mode").value == "manual"
     assert app.number_input(key="workflow_node_0_features_compute_threads").value == 4
+    select("candidates").set_value(True).run()
+    assert settings("candidates")["compute_threads"] == 0
     app.radio(key=mode.key).set_value(mode.options[2]).run()
-    select("denoise").set_value("auto").run()
+    assert select("denoise").value
     app.selectbox(key="workflow_node_0_denoise_file_mode").set_value("manual").run()
     app.selectbox(key="workflow_node_0_denoise_denoise_execution").set_value("separate").run()
     assert settings("denoise")["denoise_execution"] == "separate"
@@ -76,9 +88,18 @@ page_data()
     assert not app.exception
     app.session_state.ui_language = "en"
     app.run()
+    assert app.toggle(key="workflow_node_0_denoise_thread_enabled").label == "Multithreading"
     assert app.selectbox(key="workflow_node_0_denoise_thread_mode").label == "Compute threads"
     assert app.selectbox(key="workflow_node_0_denoise_denoise_execution").value == "separate"
     assert settings("denoise")["compute_threads"] == 0
+    app.toggle(key="workflow_node_0_denoise_thread_enabled").set_value(False).run()
+    assert settings("denoise")["compute_threads"] == 1
+    assert settings("denoise")["file_workers"] == 2
+    app.selectbox(key="workflow_node_kind").set_value("sum_file_spectra").run()
+    app.button(key="workflow_add_node").click().run()
+    node = app.session_state.workflow_selected
+    assert settings(node)["compute_threads"] == 0
+    assert app.toggle(key=f"workflow_node_0_{node}_thread_enabled").value
     assert not app.exception
 
 

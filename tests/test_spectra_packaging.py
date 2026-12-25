@@ -5,10 +5,11 @@ import subprocess
 import sys
 import sysconfig
 import zipfile
+from unittest.mock import Mock
 
 import pytest
 
-from scripts import build_release, build_spectra
+from scripts import build_denoise, build_release, build_spectra
 
 
 ROOT = Path(__file__).parents[1]
@@ -31,12 +32,50 @@ def test_release_only_includes_current_windows_kernel(tmp_path, monkeypatch):
     assert kernel not in build_release.release_files().values()
 
 
-def test_ensure_skips_tool_install_and_build_when_kernel_present(tmp_path, monkeypatch):
-    (tmp_path / BINARY).touch()
+@pytest.mark.parametrize("version", ["current", "stale", "legacy", "broken"])
+def test_spectrum_ensure_checks_source_and_batch_api(tmp_path, monkeypatch, version):
+    for name in build_spectra.SOURCES:
+        (tmp_path / name).touch()
+    # Use a Python stub for the old and new extension APIs, and a corrupt native file.
+    suffix = sysconfig.get_config_var("EXT_SUFFIX") if version == "broken" else ".py"
+    binary = tmp_path / ("_spectra" + suffix)
+    binary.write_text("pass" if version == "legacy" else
+                      "class ScanBatch:\n    eic = prepare_sum = add_tile = object()\n")
+    if version == "stale":
+        os.utime(binary, (1, 1))
+    monkeypatch.setattr(build_spectra, "ROOT", tmp_path)
     monkeypatch.setattr(build_spectra, "SRC", tmp_path)
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.setattr(sysconfig, "get_config_var", lambda name: suffix)
     monkeypatch.setattr(sys, "argv", ["build_spectra.py", "--ensure"])
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("unexpected setup"))
-    build_spectra.main()
+    tools = Mock(side_effect=RuntimeError("build requested"))
+    monkeypatch.setattr(build_spectra, "windows_tools", tools)
+    if version == "current":
+        build_spectra.main()
+        tools.assert_not_called()
+    else:
+        with pytest.raises(RuntimeError, match="build requested"):
+            build_spectra.main()
+        assert binary.is_file()
+
+
+@pytest.mark.parametrize("loadable", [True, False])
+def test_denoise_ensure_checks_binary(tmp_path, monkeypatch, loadable):
+    monkeypatch.setattr(build_denoise, "ROOT", tmp_path)
+    monkeypatch.setattr(build_denoise, "SRC", tmp_path)
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    for name in ("_denoise_native.c", "_denoise_step.S", "_denoise_median.h", "_denoise_native.dll"):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(sys, "argv", ["build_denoise.py", "--ensure", "--zig", str(tmp_path / "missing.exe")])
+    if loadable:
+        probe = Mock(return_value=True)
+        monkeypatch.setattr(build_denoise, "_probe", probe)
+        build_denoise.main()
+        probe.assert_called_once_with(tmp_path / "_denoise_native.dll")
+    else:
+        with pytest.raises(SystemExit) as exc:
+            build_denoise.main()
+        assert exc.value.code == 2
 
 
 def test_windows_build_reuses_cached_tools(tmp_path, monkeypatch):

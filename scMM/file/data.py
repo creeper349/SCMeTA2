@@ -13,7 +13,9 @@ from .io import (load_single_file,
                  extract_peaks, 
                  align_frame)
 from .acquisition import resolve_ms_files
+from .compute import denoise_threads, thread_limit
 from ..util.memory import _release_memory_to_os
+from ..util.parallel import worker_count
 from .trim import ranges_for_file
 from .mass_axis import cluster_mass_axes, resolve_mass_axis
 from .eic import extraction_preview, select_preview_features
@@ -25,6 +27,24 @@ from ..util.normalize import normalize
 from ..util.annotation import SDFMzSearcher, DEFAULT_ADDUCTS_NEG, DEFAULT_ADDUCTS_POS
 
 from typing import Literal
+
+
+THREAD_STEPS = ("spectrum", "candidates", "eic", "denoise")
+
+
+def _step_workers(workers, serial_steps):
+    """Keep explicit legacy worker counts, including 0 for all logical CPUs."""
+    disabled = set(serial_steps)
+    if unknown := disabled.difference(THREAD_STEPS):
+        raise ValueError(f"Unknown serial steps: {', '.join(sorted(unknown))}")
+    if workers is None:
+        limit = thread_limit(0, 1)
+        # Size denoising blocks once the actual EIC matrix is available.
+        counts = dict(spectrum=limit, candidates=min(6, limit), eic=limit, denoise=None)
+    else:
+        counts = dict.fromkeys(THREAD_STEPS, worker_count(workers))
+    counts.update(dict.fromkeys(disabled, 1))
+    return counts
 
 
 def _log_memory_usage(message: str) -> None:
@@ -477,6 +497,9 @@ class CyESIData(AnnData):
             frame_rt = frame_obs.get("rt", preview_rt)
         result = extraction_result
         if result is None:
+            if preprocess_kwargs.get("parallel_workers") is None:
+                options = dict(compute_threads=0, feature_block_size=preprocess_kwargs.get("feature_block_size", 256))
+                preprocess_kwargs["parallel_workers"] = denoise_threads(options, 1, frame_data.shape[1], len(frame_data))
             result = find_cell_peaks(
                 frame_data,
                 reference_mz,
@@ -623,7 +646,8 @@ class CyESIData(AnnData):
         centroid_profile=None,
         save_eic_preview=True,
         exclude_ms2=True,
-        parallel_workers=1,
+        parallel_workers=None,
+        serial_steps=(),
         overlap_deconvolution=False,
         overlap_distance_fwhm=2.,
         overlap_interference_mz="",
@@ -631,7 +655,8 @@ class CyESIData(AnnData):
         backend="auto",
         **preprocess_kwargs,
     ):
-        """Load one mzML/mzXML/vendor RAW file and return cell-level AnnData."""
+        """Load a file with automatic compute threads. Disable individual stages via serial_steps."""
+        threads = _step_workers(parallel_workers, serial_steps)
         overlap = _overlap_options(overlap_deconvolution, overlap_distance_fwhm, overlap_interference_mz,
                                    overlap_settings, preprocess_kwargs)
         lockmass = LockMassConfig.from_settings(lockmass)
@@ -677,7 +702,7 @@ class CyESIData(AnnData):
                 intensity_dtype=dtype,
                 lockmass_factors=factors,
                 centroid_profile=centroid_profile,
-                parallel_workers=parallel_workers,
+                parallel_workers=threads["spectrum"],
                 progress_callback=lambda value: report(.25 + .22 * value, f"叠加质谱图 · {Path(file_path).name}"),
                 **selection,
             )
@@ -687,6 +712,7 @@ class CyESIData(AnnData):
             filtered = filter_spectrum(
                 summed,
                 snr_threshold=ms_peak_snr_threshold,
+                stat_workers=threads["candidates"],
                 dtype=dtype,
             )
             mz_list, _ = extract_peaks(
@@ -706,6 +732,7 @@ class CyESIData(AnnData):
             report(0.25, "读取预定义质量轴")
             mz_list, spectrum_data = resolve_mass_axis(
                 mass_axis, mz_range, dtype=dtype, snr=ms_peak_snr_threshold,
+                stat_workers=threads["candidates"], backend=backend,
                 resolution=resolution, prominence_ratio=prominence_ratio, distance=distance,
             )
 
@@ -729,7 +756,7 @@ class CyESIData(AnnData):
             centroid_profile=centroid_profile,
             mz_range=mz_range,
             collect_tic=save_eic_preview,
-            parallel_workers=parallel_workers,
+            parallel_workers=threads["eic"],
             progress_callback=lambda value: report(.5 + .23 * value, f"提取 EIC · {Path(file_path).name}"),
             **overlap,
             **selection,
@@ -760,7 +787,7 @@ class CyESIData(AnnData):
             frame_rt=frame_meta.get("rt"),
             preview_rt=frame_meta.get("rt") if save_eic_preview else None,
             preview_tic=frame_meta.get("tic"),
-            parallel_workers=parallel_workers,
+            parallel_workers=threads["denoise"],
             debug_hook=debug_hook,
             progress_callback=lambda value, message: report(
                 0.75 + 0.2 * value, message
@@ -833,7 +860,8 @@ class CyESIData(AnnData):
         centroid_profile=None,
         save_eic_preview=True,
         exclude_ms2=True,
-        parallel_workers=1,
+        parallel_workers=None,
+        serial_steps=(),
         overlap_deconvolution=False,
         overlap_distance_fwhm=2.,
         overlap_interference_mz="",
@@ -842,6 +870,7 @@ class CyESIData(AnnData):
         **preprocess_kwargs,
     ):
         """Process a directory using a shared feature axis and bounded memory."""
+        threads = _step_workers(parallel_workers, serial_steps)
         overlap = _overlap_options(overlap_deconvolution, overlap_distance_fwhm, overlap_interference_mz,
                                    overlap_settings, preprocess_kwargs)
         lockmass = LockMassConfig.from_settings(lockmass)
@@ -897,7 +926,7 @@ class CyESIData(AnnData):
                     intensity_dtype=dtype,
                     lockmass_factors=file_factors(exp, path, selection, 0.4 * file_index / len(files)),
                     centroid_profile=centroid_profile,
-                    parallel_workers=parallel_workers,
+                    parallel_workers=threads["spectrum"],
                     **selection,
                 )
                 mz_grid, intensity = summed.get_peaks()
@@ -933,6 +962,7 @@ class CyESIData(AnnData):
             shared = filter_spectrum(
                 shared,
                 snr_threshold=ms_peak_snr_threshold,
+                stat_workers=threads["candidates"],
                 dtype=dtype,
             )
             mz_list, _ = extract_peaks(
@@ -956,6 +986,7 @@ class CyESIData(AnnData):
                 progress_callback(0.05, "读取预定义质量轴")
             mz_list, spectrum_data = resolve_mass_axis(
                 mass_axis, mz_range, dtype=dtype, snr=ms_peak_snr_threshold,
+                stat_workers=threads["candidates"], backend=backend,
                 resolution=resolution, prominence_ratio=prominence_ratio, distance=distance,
             )
             file_records = [(path, {}) for path in files]
@@ -963,7 +994,7 @@ class CyESIData(AnnData):
         local_kwargs = dict(preprocess_kwargs)
         local_kwargs.setdefault("show_progress", show_progress)
         local_kwargs.setdefault("n_jobs", n_jobs)
-        local_kwargs["parallel_workers"] = parallel_workers
+        local_kwargs["parallel_workers"] = threads["denoise"]
         objects = []
         overlap_qc = {}
         for file_index, (path, file_meta) in enumerate(tqdm(
@@ -995,7 +1026,7 @@ class CyESIData(AnnData):
                 centroid_profile=centroid_profile,
                 mz_range=mz_range,
                 collect_tic=save_eic_preview and file_index == 0,
-                parallel_workers=parallel_workers,
+                parallel_workers=threads["eic"],
                 **overlap,
                 **selection,
             )

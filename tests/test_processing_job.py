@@ -20,7 +20,8 @@ def submit(config):
     workflow = mz_workflow()
     for node in workflow["nodes"]:
         if node["kind"] in {"eic", "denoise"}:
-            node["parameters"]["file_workers"] = 2
+            # Exercise the one-shot runner. test_persistent_processing_job covers reuse.
+            node["parameters"].update(file_workers=2, compute_threads=1)
     return BackgroundJob(lambda progress: run_processing_job(
         config, workflow=workflow, workflow_assets={"candidates": b"mz\n200\n210\n"},
         progress_callback=progress,

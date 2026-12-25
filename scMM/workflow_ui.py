@@ -83,7 +83,7 @@ FIELDS = {
     "max_zero_fraction": ("特征最大零比例", "max_zero", .9, (0., 1.)),
     "baseline_window": ("基线滑窗", "baseline_window", 51, (3, 10001)),
     "noise_window": ("噪声滑窗", "noise_window", 51, (3, 10001)),
-    "compute_threads": ("计算线程", "compute_threads", 1, (0, 2**53 - 1)),
+    "compute_threads": ("计算线程", "compute_threads", 0, (0, 2**53 - 1)),
     "denoise_execution": ("降噪执行方式", "denoise_execution", "auto", {
         "auto": "自动", "inline": "优先在 EIC 进程中降噪", "separate": "独立降噪进程"}),
     "feature_block_size": ("Feature block size", "block_size", 256, (1, 100000)),
@@ -268,7 +268,7 @@ def _canvas(graph, *, revision=0, selected=None, result=None, progress=None, hei
                 "disconnect": tr("点击断开"), "referenceEic": tr("参考离子 EIC"), "featureEic": tr("特征 EIC"),
                 "targetMz": tr("目标 m/z"), "massExpression": tr("组合运算"),
                 "parallelAuto": tr("自动进程"), "parallelLimit": tr("进程 ×{0}"),
-                "threadAuto": tr("自动线程"), "threadLimit": tr("线程 ×{0}"),
+                "threadAuto": tr("自动线程"), "threadLimit": tr("线程 ×{0}"), "threadOff": tr("单线程"),
                 "export": tr("导出流程图 SVG"), "fit": tr("适应画布"),
                 "direction": tr("流程图导出方向"), "right": tr("从左到右"), "down": tr("从上到下"),
                 "exporting": tr("正在布局流程图…"), "exportFailed": tr("流程图导出失败，请重试。")},
@@ -467,7 +467,8 @@ def _single_file_input(graph, nodes, selected):
 
 def _parallel_controls(st, settings, key, parameter, *, single):
     def control(column, name, mode_key, label, manual, limit, help_text, limit_help):
-        modes = {"off": "关闭", "auto": "自动", "manual": manual}
+        threads = name == "compute_threads"
+        modes = {"auto": "自动分配", "manual": manual} if threads else {"off": "关闭", "auto": "自动", "manual": manual}
         count_key = f"{key}_{name}"
         workers = settings[name]
         mode = {1: "off", 0: "auto"}.get(workers, "manual")
@@ -477,7 +478,8 @@ def _parallel_controls(st, settings, key, parameter, *, single):
             settings[name] = {"off": 1, "auto": 0}.get(selected, st.session_state.get(count_key, 2))
 
         mode = column.selectbox(label, list(modes), index=list(modes).index(mode), format_func=modes.get,
-                                key=mode_key, on_change=update, help=help_text)
+                                key=mode_key, on_change=update, help=help_text,
+                                label_visibility="collapsed" if threads else "visible")
         if mode == "manual":
             column.number_input(limit, min_value=2, value=max(2, workers), step=1,
                                 key=count_key, on_change=update, help=limit_help)
@@ -490,8 +492,20 @@ def _parallel_controls(st, settings, key, parameter, *, single):
                 "每个进程处理一个文件，增加进程数会提高内存占用。")
         if single:
             st.caption("只有一个输入文件时，此步骤按单进程运行。")
-    control(threads, "compute_threads", f"{key}_thread_mode", "计算线程", "指定线程数", "每进程线程数上限",
-            parameter("data.compute_threads", 1)[1], "实际线程数取决于可用 CPU、内存和任务量。")
+    enabled_key = f"{key}_thread_enabled"
+    paused_key = f"{key}_paused_threads"
+
+    def toggle_threads():
+        if st.session_state[enabled_key]:
+            settings["compute_threads"] = st.session_state.pop(paused_key, 0)
+        else:
+            st.session_state[paused_key] = settings["compute_threads"]
+            settings["compute_threads"] = 1
+
+    if threads.toggle("线程并行", settings["compute_threads"] != 1, key=enabled_key,
+                      on_change=toggle_threads, help=parameter("data.compute_threads", 0)[1]):
+        control(threads, "compute_threads", f"{key}_thread_mode", "计算线程", "指定线程数", "每进程线程数上限",
+                None, "实际线程数取决于可用 CPU、内存和任务量。")
 
 
 def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):

@@ -26,7 +26,7 @@ def test_node_budget(monkeypatch):
 def test_graph_quantification_matches_full_trace_path(tmp_path, workers, execution, inline, monkeypatch):
     options = inputs(tmp_path)
     graph = workflow_template("cells")
-    expected = run_processing(ProcessingConfig(**options, output_path=tmp_path / "original.h5ad"),
+    expected = run_processing(ProcessingConfig(**options, output_path=tmp_path / "original.h5ad", parallel_workers=1),
                               workflow=graph)[0]
     for node in graph["nodes"]:
         params = node["parameters"]
@@ -52,6 +52,36 @@ def test_graph_quantification_matches_full_trace_path(tmp_path, workers, executi
     counts = actual.uns["processing"]["compute_threads"]
     assert set(counts) == {"reference_eic", "spectrum", "candidates", "features", "denoise"}
     assert all(1 <= n <= 2 for n in counts.values())
+
+
+def test_compute_switches_override_legacy_worker_count(tmp_path, monkeypatch):
+    from scMM.processing_graph import THREADED_NODES, uses_compute_threads
+
+    options = inputs(tmp_path)
+    options["input_path"] = options["input_path"][0]
+    graph = workflow_template("cells")
+    assert uses_compute_threads(graph["nodes"])
+    monkeypatch.setattr(compute, "worker_count", lambda _: 8)
+    monkeypatch.setattr(compute, "_cores", lambda: 8)
+    monkeypatch.setattr(compute, "available_bytes", lambda: 8 << 30)
+    for node in graph["nodes"]:
+        if node["kind"] in THREADED_NODES:
+            node["parameters"]["compute_threads"] = 1
+    assert not uses_compute_threads(graph["nodes"])
+    config = ProcessingConfig(**options, output_path=tmp_path / "switch.h5ad", parallel_workers=4)
+    baseline = run_processing(config, workflow=graph)[0]
+    assert set(baseline.uns["processing"]["compute_threads"].values()) == {1}
+
+    for node in graph["nodes"]:
+        if node["kind"] not in THREADED_NODES:
+            continue
+        node["parameters"]["compute_threads"] = 0
+        actual = run_processing(config, workflow=graph)[0]
+        counts = actual.uns["processing"]["compute_threads"]
+        assert {k for k, v in counts.items() if v > 1} == {node["id"]}
+        np.testing.assert_array_equal(actual.X, baseline.X, strict=True)
+        np.testing.assert_array_equal(actual.layers["feature_snr"], baseline.layers["feature_snr"], strict=True)
+        node["parameters"]["compute_threads"] = 1
 
 
 def test_worker_exit_without_pipe_eof_reports_source(monkeypatch, tmp_path):

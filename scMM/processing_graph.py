@@ -53,8 +53,19 @@ EIC_DEFAULTS = {"extraction_method": "centroid", "window_reduction": "sum", "gau
                 **OVERLAP_DEFAULTS}
 PRESET_EIC_SETTINGS = {"extraction_method": "centroid", "centroid_match": "nearest", "reuse_file_centroids": True}
 NODE_DEFAULTS = {"files": None, "merge_file_candidates": False, "logic_operation": "OR", "target_merge_ppm": 10., "reference_height": None,
-                 "mass_expression": "", "file_workers": 1, "compute_threads": 1, "denoise_execution": "auto"}
+                 "mass_expression": "", "file_workers": 1, "compute_threads": 0, "denoise_execution": "auto"}
 MASS_LIST_NODES = {"merge_mz", "target_merge"}
+
+
+THREADED_NODES = {kind for kind, spec in NODE_TYPES.items() if "compute_threads" in spec[3]}
+
+
+def uses_compute_threads(nodes, default=None):
+    """Only computational nodes inherit a thread limit when loading a sparse workflow."""
+    if default is None:
+        default = NODE_DEFAULTS["compute_threads"]
+    return any(node.get("parameters", {}).get("compute_threads",
+               default if node.get("kind") in THREADED_NODES else 1) != 1 for node in nodes)
 
 
 def reference_height_settings(settings):

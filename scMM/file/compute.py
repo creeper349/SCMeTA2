@@ -38,7 +38,9 @@ def thread_limit(request, processes, *, tasks=None, bytes_per_thread=128 << 20, 
 
 def denoise_threads(params, processes, ncols, rows, *, concurrent=0):
     width = params["feature_block_size"]
+    if width < 1:
+        raise ValueError("feature_block_size must be positive.")
     blocks = (ncols + width - 1) // width
     space = max(32 << 20, min(ncols, width) * rows * 24)
-    return thread_limit(params.get("compute_threads", 1), processes, tasks=blocks,
+    return thread_limit(params.get("compute_threads", 0), processes, tasks=blocks,
                         bytes_per_thread=space, concurrent=concurrent)

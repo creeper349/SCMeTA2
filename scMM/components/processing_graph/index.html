@@ -87,8 +87,9 @@ button:hover { background: var(--header); }
     if (workers === 0 || workers > 1)
       label += ' · ' + (workers === 0 ? data.labels.parallelAuto : data.labels.parallelLimit.replace('{0}', workers));
     const threads = node.parameters?.compute_threads;
-    if (threads === 0 || threads > 1)
-      label += ' · ' + (threads === 0 ? data.labels.threadAuto : data.labels.threadLimit.replace('{0}', threads));
+    if (threads != null)
+      label += ' · ' + (threads === 1 ? data.labels.threadOff : threads === 0 ? data.labels.threadAuto
+        : data.labels.threadLimit.replace('{0}', threads));
     return label;
   }
 

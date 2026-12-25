@@ -158,7 +158,9 @@ def test_parallel_nodes_keep_serial_spectra_and_quantification(tmp_path, eic_set
     options = dict(reference_mz=[200.], mz_min=198., mz_max=212., ppm_tol=5, ms_peak_snr_threshold=0.,
                    feature_snr=0., cell_threshold=3., baseline_window=9, noise_window=11, create_qc=False,
                    lockmass={"mz": [150.]}, feature_block_size=1, frame_metadata=["rt", "native_id"])
-    serial, _, _ = run_processing(ProcessingConfig(str(path), tmp_path / "serial.h5ad", **options), workflow=graph)
+    serial, _, _ = run_processing(ProcessingConfig(str(path), tmp_path / "serial.h5ad", parallel_workers=1,
+                                                   **options), workflow=graph)
+    assert set(serial.uns["processing"]["compute_threads"].values()) == {1}
     parallel, _, _ = run_processing(ProcessingConfig(str(path), tmp_path / "parallel.h5ad", parallel_workers=workers,
                                                      **options), workflow=graph)
     assert parallel.uns["processing"]["parallel_workers"] == worker_count(workers)

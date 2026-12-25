@@ -10,6 +10,19 @@ import sysconfig
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "scMM" / "file"
+SOURCES = ("_spectra.pyx", "_centroids.pxi", "_overlap.pxi", "_sum_profile.h")
+
+
+def _probe(binary, *, check=False):
+    # Windows locks imported extensions until their process exits.
+    code = """import importlib.util, sys
+spec = importlib.util.spec_from_file_location('_spectra', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.ScanBatch.eic, mod.ScanBatch.prepare_sum, mod.ScanBatch.add_tile
+"""
+    return subprocess.run([sys.executable, "-I", "-B", "-c", code, binary], check=check,
+                          stderr=None if check else subprocess.DEVNULL).returncode == 0
 
 
 def windows_tools():
@@ -35,12 +48,15 @@ def windows_tools():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", type=Path, help="Path to zig.exe for Windows x64 without Visual Studio")
-    parser.add_argument("--ensure", action="store_true", help="Build only when the matching extension is missing")
+    parser.add_argument("--ensure", action="store_true", help="Skip a current extension with threaded scan kernels")
     args = parser.parse_args()
     destination = SRC / ("_spectra" + sysconfig.get_config_var("EXT_SUFFIX"))
     if args.ensure:
         if destination.is_file():
-            return
+            built = destination.stat().st_mtime_ns
+            if all((SRC / name).stat().st_mtime_ns <= built for name in SOURCES) and _probe(destination):
+                return
+            print("Updating the spectrum extension for threaded scan processing.", flush=True)
         if not args.zig and sysconfig.get_platform() == "win-amd64":
             args.zig = windows_tools()
     build = ROOT / "build" / "spectra"
@@ -67,7 +83,7 @@ def main():
         cmd.force = True
         cmd.ensure_finalized()
         cmd.run()
-    subprocess.run([sys.executable, "-c", "import _spectra; print(_spectra.__file__)"], cwd=build, check=True)
+    _probe(binary, check=True)
     binary.replace(destination)
     print(f"Installed {destination}")
 
