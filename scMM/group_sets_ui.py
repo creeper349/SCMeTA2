@@ -14,9 +14,12 @@ def _figure_export(st, builder, key, *, default_title, context=(), description="
     if not st.button("图片设置与导出", key=f"{key}_export"):
         return
 
-    @st.dialog("绘图参数、预览与保存", width="large")
+    from scMM.edit_history import persistent_dialog
+    from scMM.ui_layout import figure_preview
+    @persistent_dialog(st, "绘图参数、预览与保存", width="large")
     def show():
         controls, preview = st.columns([1, 1.2])
+        preview, render_button, save_button = figure_preview(preview)
         with controls:
             title = st.text_input("标题", default_title, key=f"{key}_title")
             a, b = st.columns(2)
@@ -32,7 +35,7 @@ def _figure_export(st, builder, key, *, default_title, context=(), description="
             parameters = dict(width=width, height=height, font_size=size, font_family=family, cmap=cmap,
                               alpha=alpha, line_width=line)
             signature = repr((parameters, title, dpi, fmt, context))
-            if st.button("预览", key=f"{key}_preview"):
+            if render_button.button("预览", key=f"{key}_preview", type="primary", width="stretch"):
                 figure = builder(**parameters)
                 figure.suptitle(title, fontfamily=family, fontsize=size + 2)
                 with mpl.rc_context({"svg.fonttype": "none"}):
@@ -42,7 +45,7 @@ def _figure_export(st, builder, key, *, default_title, context=(), description="
                 st.session_state[f"{key}_preview_data"] = dict(signature=signature, png=png.getvalue(), payload=payload.getvalue())
             cache = st.session_state.get(f"{key}_preview_data", {})
             current = cache.get("signature") == signature
-            if st.button("下载", disabled=not current, key=f"{key}_download"):
+            if save_button.button("下载", disabled=not current, key=f"{key}_download", width="stretch"):
                 _save_image(st, cache["payload"], _image_filename(key, fmt, title=description))
         if current:
             preview.image(cache["png"], width="stretch")
@@ -140,7 +143,7 @@ def render_group_sets(st, data, *, key, annotation=None, composition=False):
         _figure_export(st, builder, f"{key}_{kind}", default_title="Venn diagram" if kind == "Venn" else "UpSet plot",
                        context=(result["generation"], top), description=f"{group_key}_{mode}_{'-'.join(selected)}")
         st.dataframe(pd.DataFrame({"组别": membership.columns, "集合大小": membership.sum().to_numpy()}), hide_index=True)
-        st.download_button("下载集合成员 CSV", membership.to_csv().encode("utf-8-sig"), f"SCMeTA2_{key}_membership.csv", key=f"{key}_members_csv")
+        st.download_button("下载集合成员 CSV", membership.to_csv().encode("utf-8-sig"), f"SCMeTA_{key}_membership.csv", key=f"{key}_members_csv")
         st.dataframe(intersection_counts(membership).head(top), hide_index=True, use_container_width=True)
     if show_composition and not counts.empty:
         percent = st.checkbox("物质种类组成显示百分比", True, key=f"{key}_percent")
@@ -149,5 +152,5 @@ def render_group_sets(st, data, *, key, annotation=None, composition=False):
         _figure_export(st, builder, f"{key}_composition", default_title="Compound class composition",
                        context=(result["generation"], percent), description=f"{group_key}_{'-'.join(selected)}")
         st.dataframe(counts, use_container_width=True)
-        st.download_button("下载分组物质类别 CSV", counts.to_csv().encode("utf-8-sig"), f"SCMeTA2_{key}_categories.csv", key=f"{key}_categories_csv")
+        st.download_button("下载分组物质类别 CSV", counts.to_csv().encode("utf-8-sig"), f"SCMeTA_{key}_categories.csv", key=f"{key}_categories_csv")
         st.caption("每组按物质名称去重，同一物质的不同类别归属分别计数。")

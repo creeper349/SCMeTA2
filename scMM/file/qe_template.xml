@@ -1,0 +1,110 @@
+<?xml version='1.0' encoding='utf-8'?>
+<InstrumentSetupMethod FullInternalName="Framework.Method" version="1.1" TargetInstrument="Deukalion">
+  <Description>Method</Description>
+  <Segments>
+    <Segment id="1" FullInternalName="Framework.Segment">
+      <ScanEvent guid="6e46d25d-2c37-4521-986c-76ac924cc993" id="1" FullInternalName="Deukalion.Fullscan.2" DescendantType="Child">
+        <Expanded FullInternalName="bool">false</Expanded>
+        <First_mass unit="m/z" FullInternalName="decimal">620</First_mass>
+        <Last_mass unit="m/z" FullInternalName="decimal">1050</Last_mass>
+        <Isolation_low unit="m/z" FullInternalName="decimal">620</Isolation_low>
+        <Isolation_high unit="m/z" FullInternalName="decimal">1050</Isolation_high>
+        <Resolution FullInternalName="int">17500</Resolution>
+        <AGC_target FullInternalName="int">1000000</AGC_target>
+        <Fragmentation_HCD FullInternalName="decimal?">0</Fragmentation_HCD>
+        <Fragmentation_Source unit="eV" FullInternalName="decimal?">0</Fragmentation_Source>
+        <Polarity>0</Polarity>
+        <Master_id FullInternalName="int">1</Master_id>
+        <Max_inject_time unit="ms" FullInternalName="decimal">30</Max_inject_time>
+        <Microscans FullInternalName="int">1</Microscans>
+        <Spectrum_data_type FullInternalName="int">0</Spectrum_data_type>
+      </ScanEvent>
+      <ScanEvent guid="2e4427a3-35b8-489b-958c-9b72edf52aeb" id="2" FullInternalName="Deukalion.TargetedHcdFullscan.3" DescendantType="Child">
+        <Expanded FullInternalName="bool">false</Expanded>
+        <First_mass unit="m/z" FullInternalName="decimal">150</First_mass>
+        <Last_mass unit="m/z" FullInternalName="decimal">2000</Last_mass>
+        <Isolation_low unit="m/z" FullInternalName="decimal">20000</Isolation_low>
+        <Isolation_high unit="m/z" FullInternalName="decimal">1</Isolation_high>
+        <Resolution FullInternalName="int">17500</Resolution>
+        <AGC_target FullInternalName="int">1000000</AGC_target>
+        <Fragmentation_HCD FullInternalName="decimal?">15</Fragmentation_HCD>
+        <Fragmentation_Source unit="eV" FullInternalName="decimal?">0</Fragmentation_Source>
+        <Polarity>0</Polarity>
+        <Max_inject_time unit="ms" FullInternalName="decimal">30</Max_inject_time>
+        <Microscans FullInternalName="int">1</Microscans>
+        <Repeat_count FullInternalName="int">1</Repeat_count>
+        <Depend_count FullInternalName="int">1</Depend_count>
+        <Underfill_ratio unit="%" FullInternalName="decimal">0</Underfill_ratio>
+        <Default_charge_state FullInternalName="int">1</Default_charge_state>
+        <Intensity_threshold_min FullInternalName="decimal">0</Intensity_threshold_min>
+        <Intensity_threshold_max FullInternalName="decimal">0</Intensity_threshold_max>
+        <DD_LC_min_holdoff_s unit="s" FullInternalName="decimal">0</DD_LC_min_holdoff_s>
+        <DD_LC_max_holdoff_s unit="s" FullInternalName="decimal">0</DD_LC_max_holdoff_s>
+        <DD_include_id FullInternalName="int">1</DD_include_id>
+        <DD_exclude_id FullInternalName="int">0</DD_exclude_id>
+        <DD_dyn_exclusion_sec unit="s" FullInternalName="decimal">0</DD_dyn_exclusion_sec>
+        <DD_charge_exclusion_mask FullInternalName="int">0</DD_charge_exclusion_mask>
+        <DD_first_mass unit="m/z" FullInternalName="decimal">100</DD_first_mass>
+        <DD_pick_others_if_idle FullInternalName="int">0</DD_pick_others_if_idle>
+        <DD_master_id FullInternalName="int">0</DD_master_id>
+        <DD_uses_MW_not_mz FullInternalName="int">0</DD_uses_MW_not_mz>
+        <Spectrum_data_type FullInternalName="int">0</Spectrum_data_type>
+        <Inclusion_list_sorting FullInternalName="int">0</Inclusion_list_sorting>
+        <Isochronous_MSX_injections FullInternalName="int">1</Isochronous_MSX_injections>
+        <Auto_MSX_DetectMassRange FullInternalName="decimal">0</Auto_MSX_DetectMassRange>
+      </ScanEvent>
+      <Settings>
+        <RequiredLicenses />
+        <ErrorCausingLicenses>D20</ErrorCausingLicenses>
+        <Honour_lock_masses>best</Honour_lock_masses>
+        <Lockmass_injection FullInternalName="int">0</Lockmass_injection>
+        <DD_mass_tolerance_ppm unit="ppm" FullInternalName="decimal">10</DD_mass_tolerance_ppm>
+        <Chrom_peak_width unit="s" FullInternalName="decimal">15</Chrom_peak_width>
+        <DD_lockmass_tolerance FullInternalName="Thermo.MethodEditor.Generic.NumberWithUnit">
+          <Mode>default</Mode>
+        </DD_lockmass_tolerance>
+        <DD_inclusion_tolerance FullInternalName="Thermo.MethodEditor.Generic.NumberWithUnit">
+          <Mode>default</Mode>
+        </DD_inclusion_tolerance>
+        <DD_exclusion_tolerance FullInternalName="Thermo.MethodEditor.Generic.NumberWithUnit">
+          <Mode>default</Mode>
+        </DD_exclusion_tolerance>
+        <DD_nloss_tolerance FullInternalName="Thermo.MethodEditor.Generic.NumberWithUnit">
+          <Mode>default</Mode>
+        </DD_nloss_tolerance>
+        <DD_mtag_tolerance FullInternalName="Thermo.MethodEditor.Generic.NumberWithUnit">
+          <Mode>default</Mode>
+        </DD_mtag_tolerance>
+        <DD_dynamic_exclusion_tolerance FullInternalName="Thermo.MethodEditor.Framework.Implementation.NumberWithUnit">
+          <Mode>default</Mode>
+        </DD_dynamic_exclusion_tolerance>
+      </Settings>
+      <Length unit="min" FullInternalName="decimal">7.50</Length>
+    </Segment>
+  </Segments>
+  <Tunefiles FullInternalName="Framework.TimedSwitchTunefiles">
+    <InitialTuneFile />
+    <Switch_events />
+  </Tunefiles>
+  <ContactClosure FullInternalName="Framework.TimedSwitchContactClosure" />
+  <SyringePump FullInternalName="Framework.TimedSwitchSyringePump" />
+  <LockMasses FullInternalName="Framework.LockMassesContainer">
+    <Masses id="1" source="" FullInternalName="Framework.LockMasses" />
+  </LockMasses>
+  <IncludeMasses FullInternalName="Framework.IncludeMassesContainer">
+    <Masses id="1" source="" FullInternalName="Framework.IncludeMasses" />
+  </IncludeMasses>
+  <ExcludeMasses FullInternalName="Framework.ExcludeMassesContainer">
+    <Masses id="1" source="" FullInternalName="Framework.ExcludeMasses" />
+  </ExcludeMasses>
+  <NeutralLossMasses FullInternalName="Framework.NeutralLossMassesContainer">
+    <Masses id="1" source="" FullInternalName="Framework.NeutralLossMasses" />
+  </NeutralLossMasses>
+  <TagMasses FullInternalName="Framework.TagMassesContainer">
+    <Masses id="1" source="" FullInternalName="Framework.TagMasses" />
+  </TagMasses>
+  <Divert_valves>
+    <Divert_valve id="0" FullInternalName="Framework.TimedSwitchValve" />
+    <Divert_valve id="1" FullInternalName="Framework.TimedSwitchValve" />
+  </Divert_valves>
+</InstrumentSetupMethod>

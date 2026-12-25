@@ -5,21 +5,32 @@ import json
 from math import isfinite
 import re
 
+from .overlap_settings import FIT_DEFAULTS
+
+
+OVERLAP_DEFAULTS = {"overlap_deconvolution": False, "overlap_distance_fwhm": 2.0,
+                    "overlap_interference_mz": "", **FIT_DEFAULTS}
 
 NODE_TYPES = {
-    "frames": ("有效质谱帧", "frames", {}, ("mz_min", "mz_max", "resolution", "exclude_ms2", "lockmass", "files")),
+    "frames": ("有效质谱帧", "frames", {}, ("mz_min", "mz_max", "resolution", "exclude_ms2", "lockmass", "centroid_profile", "files")),
     "reference_mz": ("参考 m/z", "mz", {}, ("reference_mz",)),
-    "sum_spectra": ("跨文件叠加质谱", "spectrum", {"frames": "frames", "cells": "cells"}, ("resample_points_per_fwhm",)),
-    "sum_file_spectra": ("逐文件叠加质谱", "spectrum", {"frames": "frames", "cells": "cells"}, ("resample_points_per_fwhm",)),
+    "sum_spectra": ("跨文件叠加质谱", "spectrum", {"frames": "frames", "cells": "cells"},
+                    ("resample_points_per_fwhm", "file_workers", "compute_threads")),
+    "sum_file_spectra": ("逐文件叠加质谱", "spectrum", {"frames": "frames", "cells": "cells"},
+                         ("resample_points_per_fwhm", "merge_file_candidates", "feature_merge_ppm", "file_workers", "compute_threads")),
     "import_spectrum": ("导入叠加谱", "spectrum", {}, ()),
     "import_mz": ("导入 m/z 清单", "mz", {}, ()),
-    "pick_mz": ("提取候选 m/z", "mz", {"spectrum": "spectrum"}, ("ms_peak_snr_threshold", "prominence_ratio", "peak_distance")),
+    "pick_mz": ("提取候选 m/z", "mz", {"spectrum": "spectrum"}, ("ms_peak_snr_threshold", "prominence_ratio", "peak_distance", "compute_threads")),
     "merge_mz": ("合并候选 m/z", "mz", {"mz": "mz"}, ("feature_merge_ppm",)),
     "target_merge": ("目标 m/z 合并", "mz", {}, ("logic_operation", "target_merge_ppm", "mass_expression")),
-    "eic": ("提取 EIC", "eic", {"frames": "frames", "mz": "mz"}, ("extraction_method", "ppm_tol", "window_reduction", "gaussian_sigma_fraction", "centroid_match", "reuse_file_centroids", "centroid_intensity_mode", "prominence_ratio", "peak_distance")),
+    "eic": ("提取 EIC", "eic", {"frames": "frames", "mz": "mz"},
+            ("extraction_method", "ppm_tol", "window_reduction", "gaussian_sigma_fraction", "centroid_match",
+             "reuse_file_centroids", "centroid_intensity_mode", "prominence_ratio", "peak_distance",
+             *OVERLAP_DEFAULTS, "file_workers", "compute_threads")),
     "cells": ("识别细胞脉冲", "cells", {"eic": "eic"}, ("reference_mz", "reference_mode", "cell_threshold", "reference_snr_threshold", "reference_noise_floor", "baseline_window", "noise_window", "reference_height")),
     "cell_logic": ("细胞窗口逻辑运算", "cells", {"a": "cells", "b": "cells"}, ("logic_operation",)),
-    "denoise": ("特征降噪", "peaks", {"eic": "eic", "cells": "cells"}, ("feature_snr", "baseline_window", "noise_window", "feature_block_size")),
+    "denoise": ("特征降噪", "peaks", {"eic": "eic", "cells": "cells"},
+                ("feature_snr", "baseline_window", "noise_window", "feature_block_size", "file_workers", "compute_threads", "denoise_execution")),
     "quantify": ("定量并输出 H5AD", "result", {"peaks": "peaks"}, ("max_zero_fraction", "feature_merge_ppm", "frame_metadata", "create_qc")),
 }
 PORT_LABELS = {"frames": "质谱帧", "spectrum": "质谱图", "mz": "目标 m/z", "eic": "EIC",
@@ -30,14 +41,19 @@ COMMON_PARAMETERS = (
     "mz_min", "mz_max", "resolution", "resample_points_per_fwhm", "ms_peak_snr_threshold",
     "prominence_ratio", "peak_distance", "cell_threshold", "feature_snr", "baseline_window",
     "noise_window", "max_zero_fraction", "feature_block_size", "frame_metadata", "create_qc",
-    "reference_snr_threshold", "reference_noise_floor", "exclude_ms2", "lockmass",
+    "reference_snr_threshold", "reference_noise_floor", "exclude_ms2", "lockmass", "centroid_profile",
 )
+CENTROID_PROFILE_DEFAULTS = {
+    "peak_shape": "gaussian", "intensity_mode": "apex", "width_factor": 1.0, "eta": 0.2, "radius": 2.5,
+    "resolution_model": "orbitrap", "reference_mz": 200.0, "exponent": 0.5, "points_per_fwhm": 5.0,
+}
 # Honor the historical defaults when a saved method omits these settings.
 EIC_DEFAULTS = {"extraction_method": "centroid", "window_reduction": "sum", "gaussian_sigma_fraction": 0.5,
-                "centroid_match": "legacy_max", "reuse_file_centroids": False, "centroid_intensity_mode": "apex"}
+                "centroid_match": "legacy_max", "reuse_file_centroids": False, "centroid_intensity_mode": "apex",
+                **OVERLAP_DEFAULTS}
 PRESET_EIC_SETTINGS = {"extraction_method": "centroid", "centroid_match": "nearest", "reuse_file_centroids": True}
-NODE_DEFAULTS = {"files": None, "logic_operation": "OR", "target_merge_ppm": 10., "reference_height": None,
-                 "mass_expression": ""}
+NODE_DEFAULTS = {"files": None, "merge_file_candidates": False, "logic_operation": "OR", "target_merge_ppm": 10., "reference_height": None,
+                 "mass_expression": "", "file_workers": 1, "compute_threads": 1, "denoise_execution": "auto"}
 MASS_LIST_NODES = {"merge_mz", "target_merge"}
 
 
@@ -124,12 +140,8 @@ def workflow_template(template=DEFAULT_WORKFLOW_TEMPLATE):
     if template in {"union", "independent"}:
         nodes = [(key, "sum_file_spectra" if kind == "sum_spectra" else kind, x, y)
                  for key, kind, x, y in nodes]
-    if template == "union":
-        nodes = [(key, kind, x + (186 if x >= 582 else 0), y) for key, kind, x, y in nodes]
-        nodes.append(("mass_union", "merge_mz", 582, 35))
-        wires.remove(("candidates", "features", "mz"))
-        wires.extend((("candidates", "mass_union", "mz"), ("mass_union", "features", "mz")))
-    settings = {"frames": {"files": None}, "eic": PRESET_EIC_SETTINGS}
+    settings = {"frames": {"files": None}, "eic": PRESET_EIC_SETTINGS,
+                "sum_file_spectra": {"merge_file_candidates": template == "union"}}
     return {
         "format": "scmm-workflow", "version": 1,
         "name": WORKFLOW_TEMPLATES[template],
@@ -142,6 +154,15 @@ def workflow_template(template=DEFAULT_WORKFLOW_TEMPLATE):
 def _check_parameters(values, allowed):
     if not isinstance(values, dict) or values.keys() - set(allowed):
         raise ValueError("Unknown or invalid processing parameters.")
+    for name in ("file_workers", "compute_threads"):
+        if name in values and (type(values[name]) is not int or not 0 <= values[name] < 2**53):
+            raise ValueError(f"{name} must be 0 (auto), 1 (serial), or a positive integer limit.")
+    if values.get("denoise_execution", "auto") not in ("auto", "separate", "inline"):
+        raise ValueError("denoise_execution must be auto, separate or inline.")
+    if (profile := values.get("centroid_profile")) is not None and (
+        not isinstance(profile, dict) or profile.keys() - CENTROID_PROFILE_DEFAULTS.keys()
+    ):
+        raise ValueError("Unknown or invalid Centroid reconstruction parameters.")
 
 
 def _move_legacy_feature_snr(graph, settings):
@@ -191,10 +212,40 @@ def _split_legacy_reference(graph, node, masses):
         graph["connections"].append({"source": source, "target": merge, "port": f"mz_{i}"})
 
 
+def _move_legacy_file_unions(graph):
+    """Fold a dedicated one-input merge into its unbranched per-file spectrum node."""
+    incoming, outgoing = defaultdict(list), defaultdict(list)
+    for wire in graph["connections"]:
+        incoming[wire["target"]].append(wire["source"])
+        outgoing[wire["source"]].append(wire["target"])
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    bypass = {}
+    for key, node in nodes.items():
+        if node["kind"] != "merge_mz" or len(incoming[key]) != 1:
+            continue
+        pick = incoming[key][0]
+        if nodes[pick]["kind"] != "pick_mz" or not incoming[pick] or len(outgoing[pick]) != 1:
+            continue
+        source = incoming[pick][0]
+        if nodes[source]["kind"] != "sum_file_spectra" or len(outgoing[source]) != 1:
+            continue
+        params = nodes[source].setdefault("parameters", {})
+        if "merge_file_candidates" in params:
+            continue
+        params["merge_file_candidates"] = True
+        if "feature_merge_ppm" in node.get("parameters", {}):
+            params["feature_merge_ppm"] = node["parameters"]["feature_merge_ppm"]
+        bypass[key] = pick
+    if bypass:
+        graph["nodes"] = [node for key, node in nodes.items() if key not in bypass]
+        graph["connections"] = [dict(wire, source=bypass.get(wire["source"], wire["source"]))
+                                for wire in graph["connections"] if wire["target"] not in bypass]
+
+
 def read_workflow(graph, *, reference_mz=None):
     """Validate the saved structure, allowing incomplete connections while editing."""
     if not isinstance(graph, dict) or graph.get("format") != "scmm-workflow" or graph.get("version") != 1:
-        raise ValueError("Unsupported SCMeTA2 workflow file or version.")
+        raise ValueError("Unsupported SCMeTA workflow file or version.")
     if not isinstance(graph.get("name"), str) or not isinstance(graph.get("nodes"), list) or not isinstance(graph.get("connections"), list):
         raise ValueError("A workflow must include a name, nodes and connections.")
     _check_parameters(graph.get("parameters", {}), COMMON_PARAMETERS)
@@ -206,6 +257,8 @@ def read_workflow(graph, *, reference_mz=None):
         allowed = NODE_TYPES[kind][3] + (("feature_snr",) if kind == "quantify" else ())
         params = node.get("parameters", {})
         _check_parameters(params, allowed)
+        if "merge_file_candidates" in params and not isinstance(params["merge_file_candidates"], bool):
+            raise ValueError("Invalid per-file candidate merge setting.")
         if "mass_expression" in params and not isinstance(params["mass_expression"], str):
             raise ValueError("The target m/z expression must be text.")
         if (files := params.get("files")) is not None and (
@@ -240,8 +293,12 @@ def read_workflow(graph, *, reference_mz=None):
             elif type(value) is float and (not isfinite(value) or value <= 0):
                 raise ValueError("Reference m/z must be positive and finite.")
     legacy_snr = any(node["kind"] == "quantify" and "feature_snr" in node.get("parameters", {}) for node in nodes.values())
-    if refs or legacy_snr:
+    legacy_union = any(node["kind"] == "sum_file_spectra" and "merge_file_candidates" not in node.get("parameters", {})
+                       for node in nodes.values()) and any(node["kind"] == "merge_mz" for node in nodes.values())
+    if refs or legacy_snr or legacy_union:
         graph = deepcopy(graph)
+        if legacy_union:
+            _move_legacy_file_unions(graph)
         settings = {node["id"]: node.setdefault("parameters", {}) for node in graph["nodes"]}
         _move_legacy_feature_snr(graph, settings)
         for node in list(graph["nodes"]):
@@ -422,20 +479,26 @@ def reference_sources(graph, node_id):
 
 def resolve_node_settings(graph, defaults):
     """Fill node settings using current defaults and any values in older method files."""
-    graph = deepcopy(graph)
-    inherited = {**NODE_DEFAULTS, **defaults, **graph.pop("parameters", {})}
+    graph = deepcopy(read_workflow(graph))
+    common = graph.pop("parameters", {})
+    inherited = {**NODE_DEFAULTS, **OVERLAP_DEFAULTS, **defaults, **common}
     for node in graph["nodes"]:
         individual = node.get("parameters", {})
         settings = {name: inherited[name] for name in NODE_TYPES[node["kind"]][3] if name in inherited}
         if node["kind"] == "cells" and reference_sources(graph, node["id"]) and "reference_mz" not in individual:
             settings.pop("reference_mz", None)
         node["parameters"] = {**settings, **individual}
+        if node["kind"] == "frames":
+            node["parameters"]["centroid_profile"] = {
+                **CENTROID_PROFILE_DEFAULTS, **(defaults.get("centroid_profile") or {}),
+                **(common.get("centroid_profile") or {}), **(individual.get("centroid_profile") or {}),
+            }
     return read_workflow(graph)
 
 
 def apply_parameters(graph, profile):
     if not isinstance(profile, dict) or profile.get("format") != "scmm-parameters" or profile.get("version") != 1:
-        raise ValueError("Unsupported SCMeTA2 parameter file or version.")
+        raise ValueError("Unsupported SCMeTA parameter file or version.")
     common = profile.get("parameters", {})
     _check_parameters(common, COMMON_PARAMETERS)
     graph = deepcopy(graph)
@@ -450,6 +513,15 @@ def apply_parameters(graph, profile):
             _check_parameters(entry["parameters"], allowed)
             explicit[key] = entry["parameters"].copy()
             skipped.discard(key)
+    # Older union presets stored their tolerance on the removed mass_union node.
+    if ("mass_union" in skipped and entries["mass_union"].get("kind") == "merge_mz"
+            and entries.get("spectrum", {}).get("kind") == "sum_file_spectra" and "spectrum" in explicit
+            and "merge_file_candidates" not in explicit["spectrum"]):
+        explicit["spectrum"]["merge_file_candidates"] = True
+        old = entries["mass_union"].get("parameters", {})
+        if "feature_merge_ppm" in old:
+            explicit["spectrum"]["feature_merge_ppm"] = old["feature_merge_ppm"]
+        skipped.remove("mass_union")
     _move_legacy_feature_snr(graph, explicit)
     changed = []
     for node in graph["nodes"]:

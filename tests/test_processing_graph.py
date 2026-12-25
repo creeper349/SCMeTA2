@@ -98,6 +98,24 @@ def test_processing_graph_preserves_default_quantification(tmp_path, monkeypatch
     assert json.loads(result.uns["processing_workflow"])["version"] == 1
 
 
+def test_frame_node_can_disable_inherited_lockmass(tmp_path, monkeypatch):
+    from scMM.file import graph_processing
+
+    path = tmp_path / "events.mzML"
+    acquisition(path, drift=0)
+    graph = mz_workflow()
+    graph["parameters"] = {"lockmass": {"positive_mz": [150.]}}
+    frames = next(node for node in graph["nodes"] if node["kind"] == "frames")
+    frames["parameters"]["lockmass"] = None
+    monkeypatch.setattr(graph_processing, "fit_lockmass", lambda *a, **k: pytest.fail("Lockmass is off"))
+    cfg = ProcessingConfig(str(path), tmp_path / "off.h5ad", [200.], create_qc=False)
+    progress = []
+    _, output, _ = run_processing(cfg, workflow=graph, workflow_assets={"candidates": b"mz\n200\n210\n"},
+                                  progress_callback=lambda _, message: progress.append(message))
+    assert "lockmass" not in CyESIData.read(output).uns
+    assert any("frames" in line and "lockmass=off" in line and oms.__version__ in line for line in progress)
+
+
 def test_cell_first_sums_only_confirmed_frames_and_quantifies_against_full_background(tmp_path):
     path = tmp_path / "events.mzML"
     exp = oms.MSExperiment()
@@ -257,10 +275,13 @@ def test_candidate_union_is_used_by_every_file(tmp_path):
     config = ProcessingConfig([str(path) for path in files], tmp_path / "union.h5ad", [200.],
                               mz_min=198., mz_max=212., ms_peak_snr_threshold=10, baseline_window=9,
                               noise_window=11, create_qc=False)
-    result, _, _ = run_processing(config, workflow=workflow_template("union"))
+    graph = workflow_template("union")
+    assert not any(node["kind"] == "merge_mz" for node in graph["nodes"])
+    result, _, _ = run_processing(config, workflow=graph)
     assert result.uns["processing"]["mass_axis_source"] == "candidate_union"
     assert set(result.uns["summed_spectra"]) == {"a.mzML", "b.mzML"}
     candidates = result.uns["candidate_mz_union"]
+    assert result.uns["workflow_preview"]["candidates"]["count"] == len(candidates)
     assert all(np.any(np.abs(candidates - target) < .001) for target in (200., 205., 210.))
     local = result.uns["summed_spectra"]
     assert not np.any(np.abs(local["a.mzML"]["candidate_mz"] - 205.) < .001)
@@ -268,15 +289,53 @@ def test_candidate_union_is_used_by_every_file(tmp_path):
     assert result.X[0, b_peak] == 0. and result.X[1, b_peak] > 0.
 
 
+def test_legacy_file_union_moves_tolerance_to_spectrum():
+    from scMM.processing_graph import apply_parameters, read_workflow
+
+    graph = workflow_template("independent")
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    nodes["spectrum"]["parameters"] = {"resample_points_per_fwhm": 6.}
+    nodes["output"]["parameters"] = {"feature_merge_ppm": 12.}
+    graph["nodes"].append({"id": "mass_union", "kind": "merge_mz", "x": 582, "y": 35,
+                           "parameters": {"feature_merge_ppm": 4.5}})
+    next(w for w in graph["connections"] if w["source"] == "candidates")["source"] = "mass_union"
+    graph["connections"].append({"source": "candidates", "target": "mass_union", "port": "mz"})
+    converted = read_workflow(graph)
+    assert read_workflow(converted) == converted
+    assert "merge_file_candidates" not in nodes["spectrum"]["parameters"]
+    profile = parameters_file(graph, {})
+    restored, _, _, skipped = apply_parameters(workflow_template("union"), profile)
+    assert not skipped
+    for method in (converted, restored):
+        params = {node["id"]: node["parameters"] for node in method["nodes"]}
+        assert params["spectrum"] == {"resample_points_per_fwhm": 6., "merge_file_candidates": True,
+                                      "feature_merge_ppm": 4.5}
+        assert params["output"]["feature_merge_ppm"] == 12.
+        assert "mass_union" not in params
+        assert next(inputs for node, inputs in execution_order(method) if node["id"] == "features")["mz"] == "candidates"
+
+
+def test_explicit_merge_does_not_pool_independent_file_lists():
+    from scMM.file.graph_processing import MassAxis, _merge_candidate_axes
+
+    files = {"a": MassAxis(np.array([200.]), "sum"), "b": MassAxis(np.array([210.]), "sum")}
+    with pytest.raises(ValueError, match="逐文件叠加质谱"):
+        _merge_candidate_axes([files], 10.)
+    with pytest.raises(ValueError, match="逐文件叠加质谱"):
+        _merge_candidate_axes([files, MassAxis(np.array([220.]), "sum")], 10.)
+
+
 def test_candidate_union_accepts_three_peak_pick_outputs(tmp_path):
     files = [tmp_path / f"{name}.mzML" for name in "abc"]
     acquisition(files[0], drift=0)
     acquisition(files[1], drift=0, extra=True, apex=7)
     acquisition(files[2], drift=0, local_mz=211., apex=14)
-    graph = workflow_template("union")
+    graph = workflow_template("all")
     graph["nodes"] = [node for node in graph["nodes"] if node["id"] not in {"spectrum", "candidates"}]
     graph["connections"] = [wire for wire in graph["connections"] if wire["source"] not in {"spectrum", "candidates"}
                             and wire["target"] not in {"spectrum", "candidates"}]
+    graph["nodes"].append({"id": "mass_union", "kind": "merge_mz", "x": 582, "y": 35})
+    graph["connections"].append({"source": "mass_union", "target": "features", "port": "mz"})
     for i, path in enumerate(files, 1):
         frames, spectra, picks = f"frames{i}", f"spectra{i}", f"picks{i}"
         for key, kind, params in [
@@ -494,11 +553,12 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
 
     def process(config, **kwargs):
-        assert config.parallel_workers == 0
+        assert config.parallel_workers == 1
+        assert next(n for n in kwargs["workflow"]["nodes"] if n["id"] == "features")["parameters"]["file_workers"] == 0
         data = CyESIData(X=np.ones((1, 1)))
         return data, Path(config.output_path), None
 
-    monkeypatch.setattr("scMM.workflows.run_processing", process)
+    monkeypatch.setattr("scMM.background.run_processing_job", process)
     app = AppTest.from_file(Path(__file__).parents[1] / "scMM" / "webapp.py", default_timeout=30).run()
     mode = app.radio(key="data_input_mode_widget")
     mode.set_value(mode.options[1]).run()
@@ -510,11 +570,14 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     app.button(key="workflow_apply_template").click().run()
     app.selectbox(key="workflow_selected").set_value("output").run()
     app.checkbox(key=node_widget(app, "output", "create_qc")).uncheck().run()
-    assert not app.checkbox(key="data_parallel_enabled").value
-    app.checkbox(key="data_parallel_enabled").check().run()
-    assert app.number_input(key="data_parallel_workers").value >= 1
-    app.checkbox(key="data_parallel_auto").check().run()
+    assert not any(w.key == "data_parallel_enabled" for w in app.checkbox)
+    app.selectbox(key="workflow_selected").set_value("features").run()
+    app.selectbox(key=node_widget(app, "features", "file_mode")).set_value("auto").run()
+    app.selectbox(key="workflow_selected").set_value("output").run()
     next(button for button in app.button if button.label == "开始峰提取").click().run()
+    if job := app.session_state.background_job:
+        assert job.done.wait(timeout=10)
+        app.run()  # AppTest needs an explicit tick for the background monitor.
     assert not app.exception
     assert app.text_input(key="input_path").value == input_path
     assert app.text_input(key="processing_output_path").value == output_path

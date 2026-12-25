@@ -119,10 +119,11 @@ def feature_correlations(data, target, *, method="pearson", include_zeros=True,
     if not include_zeros:
         target[target == 0] = np.nan
     series = pd.Series(target)
+    rows = np.flatnonzero(cells)
     parts = []
     for start in range(0, len(positions), 256):
         selected = positions[start:start + 256]
-        matrix = data.X[np.ix_(np.flatnonzero(cells), selected)]
+        matrix = data.X[np.ix_(rows, selected)]
         values = matrix.toarray() if hasattr(matrix, "toarray") else np.asarray(matrix)
         frame = pd.DataFrame(values, columns=data.var_names[selected], dtype=float)
         frame = frame.replace([np.inf, -np.inf], np.nan)

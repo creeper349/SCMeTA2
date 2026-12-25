@@ -9,7 +9,7 @@ from scipy.spatial.distance import pdist
 def expression_matrix(data, features, *, pseudobulk=False, aggregate="mean", obs_key=None):
     cells = data.cell_keep_mask()
     indices = data.var_names.get_indexer(features)
-    matrix = data.X[np.flatnonzero(cells)][:, indices]
+    matrix = data.X[np.ix_(cells, indices)]
     matrix = matrix.toarray() if hasattr(matrix, "toarray") else np.asarray(matrix)
     frame = pd.DataFrame(matrix, index=data.obs_names[cells], columns=features)
     obs = data.obs.loc[cells]

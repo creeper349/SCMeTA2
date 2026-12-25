@@ -1,11 +1,9 @@
 """Acquisition controls and plots for the results of frame-level extraction."""
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
-from plotly.colors import qualitative
 
-from scMM.file.eic import eic_trace
-from scMM.util.peak import DEFAULT_REFERENCE_NOISE_FLOOR
+from scMM.ui_layout import section
+from scMM.util.constants import DEFAULT_REFERENCE_NOISE_FLOOR
 
 
 def reference_qc_controls(st, namespace, prefix):
@@ -54,6 +52,10 @@ def lockmass_controls(st, prefix, *, settings=None, configured=False):
 
 
 def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell extraction EIC", mark_cells=True):
+    import plotly.graph_objects as go
+    from plotly.colors import qualitative
+    from scMM.file.eic import eic_trace
+
     rt = np.asarray(preview["rt_seconds"]) / 60
     frames = np.asarray(preview["frame_id"])
     apex = np.asarray(preview["cell_apex"], dtype=bool) & mark_cells
@@ -87,6 +89,8 @@ def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell 
 
 
 def chromatogram_figure(x, intensity, frames, marked, *, title, x_label, confirmed=None):
+    import plotly.graph_objects as go
+
     x, intensity, frames = (np.asarray(values) for values in (x, intensity, frames))
     marked = np.asarray(marked, dtype=bool)
     confirmed = marked if confirmed is None else marked & np.asarray(confirmed, dtype=bool)
@@ -187,7 +191,7 @@ def lockmass_report(st, data):
         st.caption("校正前后比较同一批已校正帧中命中的锁离子。")
         _plotly_with_export(st, distribution, "lockmass_error_distribution")
 
-    with st.expander("校正统计明细"):
+    with section(st, "校正统计明细"):
         st.dataframe(summary, hide_index=True, width="stretch")
         params = results["parameters"]
         errors = np.asarray(record["error_ppm"])

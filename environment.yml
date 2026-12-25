@@ -21,6 +21,7 @@ dependencies:
       - shap>=0.48
       - skops>=0.12,<1
       - streamlit>=1.64,<2
+      - psutil>=5.9
       - plotly>=7.1,<8
       - pyopenms
       - -e .

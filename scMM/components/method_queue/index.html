@@ -1,0 +1,293 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text, #262730); font: 13px/1.4 "Segoe UI","Microsoft YaHei UI","PingFang SC",var(--font, sans-serif); font-variant-numeric: tabular-nums; }
+#viewport { overflow: auto; max-height: 150px; border: 1px solid var(--border, #ddd); border-radius: 7px; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; text-align: left; }
+th, td { padding: 3px 8px; white-space: nowrap; border-bottom: 1px solid var(--border, #ddd); }
+th { position: sticky; top: 0; background: var(--panel, #f3f5f8); z-index: 1; font-weight: 600; }
+th,td { user-select: none; }
+td { position: relative; }
+td.editable { cursor: cell; }
+tbody tr[data-off] { color: color-mix(in srgb, var(--text,#262730) 60%, transparent); }
+.grid-selected { background: color-mix(in srgb, #69a8fd 26%, var(--background, white)); outline: 1px solid #74a8e7; outline-offset: -1px; }
+.grid-fill { position:absolute; right:0; bottom:0; width:8px; height:8px; background:#2475d2; border:1px solid white; cursor:crosshair; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--panel, #f3f5f8); }
+tbody tr[aria-selected="true"] { background: color-mix(in srgb, var(--accent, #246eb9), transparent 86%); }
+tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 var(--accent, #246eb9); }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr[data-segment] td:first-child { padding-left: 1.6em; color: var(--muted, #777); }
+tbody tr[data-auto] td:nth-child(3) { color: var(--accent, #246eb9); }
+tbody tr[data-auto] td { font-weight: 600; }
+td button { padding: 0 .25em; color: inherit; background: none; border: 0; cursor: pointer; }
+td:last-child { white-space: normal; min-width: 7em; }
+td:nth-child(7) { max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
+#notice { position:fixed; bottom:4px; left:8px; padding:4px 8px; background:#fff1e0; color:#8d370b;
+  border:1px solid #f3b974; border-radius:4px; pointer-events:none; z-index:2; }
+td input[type="text"],td select { width:100%; min-width:6em; color:inherit; background:var(--background,white);
+  border: 1px solid #2475d2; border-radius: 3px; font: inherit; }
+td input[type="checkbox"] { margin: 0; accent-color: var(--accent, #246eb9); }
+</style></head>
+<body><div id="viewport"><table><thead></thead><tbody></tbody></table></div>
+<div id="notice" role="alert" hidden></div>
+<script src="../scMM.table_clipboard.scmm_grid/grid.js"></script>
+<script>
+const viewport = document.getElementById('viewport');
+const head = viewport.querySelector('thead');
+const body = viewport.querySelector('tbody');
+const columns = ['enabled', 'order', 'scan', 'mz', 'polarity', 'duration', 'energy', 'timing', 'name'];
+const notice = document.getElementById('notice');
+let noticeTimer;
+const pending = new Map(), expanded = new Set();
+const invalid = Symbol('invalid');
+let visible = [], data, lastSelected, theme, counter = 0, lastEvent, commitEditor, rowClick;
+
+function send(type, values = {}) {
+  parent.postMessage({isStreamlitMessage: true, type, ...values}, '*');
+}
+
+function select(id, edits = []) {
+  clearTimeout(rowClick);
+  for (const edit of edits) pending.set(edit.id + ':' + edit.field, edit);
+  lastEvent = String(Date.now()) + '-' + ++counter;
+  send('streamlit:setComponentValue', {
+    value: {id, edits: [...pending.values()], nonce: lastEvent}, dataType: 'json'
+  });
+}
+
+function valueOf(row, key) {
+  const wait = pending.get(row.id + ':' + key);
+  if (wait && key === 'energy') return wait.value.join(' ');
+  return wait ? wait.value : row[key];
+}
+
+function labelFor(row, key) {
+  const value = valueOf(row, key);
+  return key === 'polarity' ? data.labels[value] ?? value : value;
+}
+
+function read(row, col) {
+  const key = columns[col];
+  if (row === 0) return key === 'order' ? '#' : data.labels[key];
+  const item = visible[row - 1];
+  return key === 'enabled' && (item.parent || item.automatic) ? '' : labelFor(item, key);
+}
+
+function editable(row, key) {
+  if (key === 'mz') return row.editable_mz;
+  if (!data.inline) return false;
+  return key === 'polarity' || (key === 'duration' && !row.group)
+         || (key === 'energy' && !row.group && row.scan !== 'MS1');
+}
+
+function normalize(row, key, value) {
+  const text = String(value ?? '').trim();
+  const [min, max] = data.limits[key] ?? [0, Infinity];
+  if (key === 'polarity') {
+    const choices = {positive:'Positive', negative:'Negative', '+':'Positive', '-':'Negative',
+                     '正离子':'Positive', '负离子':'Negative'};
+    if (text === data.labels.Positive) return 'Positive';
+    if (text === data.labels.Negative) return 'Negative';
+    return choices[text.toLowerCase()] ?? invalid;
+  }
+  if (key === 'energy') {
+    const match = /^(?:(CE|NCE)\s*:?\s*)?(\d+(?:[.,]\d+)?)$/i.exec(text);
+    if (!match) return invalid;
+    const number = Number(match[2].replace(',', '.'));
+    return number >= min && number <= max ? [(match[1] ?? row.energy_unit ?? 'NCE').toUpperCase(), number] : invalid;
+  }
+  if (key === 'mz' && !text) return null;
+  const number = Number(text.replace(',', '.'));
+  return text && Number.isFinite(number) && number >= min && number <= max ? number : invalid;
+}
+
+function update(cells) {
+  const edits = [];
+  clearTimeout(noticeTimer);
+  notice.hidden = true;
+  for (const {row, col, value} of cells) {
+    const item = visible[row - 1], field = columns[col];
+    if (!item || !editable(item, field)) continue;
+    const parsed = normalize(item, field, value);
+    if (parsed === invalid) {
+      const hint = data.limits[field]?.join('–') ?? [data.labels.Positive, data.labels.Negative].join(' / ');
+      notice.textContent = `#${item.order ?? row} · ${data.labels[field]} (${hint}) · ${data.labels.invalid}`;
+      notice.hidden = false;
+      noticeTimer = setTimeout(() => { notice.hidden = true; }, 4500);
+      return;
+    }
+    edits.push({id:item.id, field, value:parsed});
+  }
+  if (edits.length) {
+    select(edits[0].id, edits);
+    render();
+  }
+}
+
+function openEditor(row, col) {
+  const item = visible[row - 1], key = columns[col];
+  if (!item || !editable(item, key)) return;
+  clearTimeout(rowClick);
+  commitEditor?.();
+  const cell = viewport.querySelector('[data-grid-row="' + row + '"][data-grid-col="' + col + '"]');
+  if (!cell) return;
+  const field = document.createElement(key === 'polarity' ? 'select' : 'input');
+  if (key === 'polarity') {
+    for (const polarity of ['Positive', 'Negative']) {
+      const option = document.createElement('option');
+      option.value = polarity;
+      option.textContent = data.labels[polarity];
+      field.appendChild(option);
+    }
+  } else field.type = 'text';
+  field.value = valueOf(item, key) ?? '';
+  field.setAttribute('aria-label', data.labels[key]);
+  cell.replaceChildren(field);
+  function close(save) {
+    if (commitEditor !== commit) return;
+    commitEditor = null;
+    const value = field.value;
+    cell.textContent = labelFor(item, key) ?? '';
+    if (save && value !== String(valueOf(item, key) ?? '')) update([{row,col,value}]);
+    grid.paint();
+  }
+  field.onkeydown = event => {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      close(event.key === 'Enter');
+      viewport.focus({preventScroll:true});
+    }
+  };
+  const commit = () => close(true);
+  field.onblur = commit;
+  if (key === 'polarity') field.onchange = () => {close(true);viewport.focus({preventScroll:true});};
+  commitEditor = commit;
+  field.focus();
+  if (field.type === 'text') field.select();
+}
+
+const grid = ScmmGrid.attach(viewport, {
+  shape: () => [visible.length + 1, columns.length], read, update, edit: openEditor,
+  frozen: () => [head.offsetHeight, 0],
+});
+
+function addCell(row, tag, value, rowIndex, colIndex) {
+  const cell = ScmmGrid.mark(document.createElement(tag), rowIndex, colIndex);
+  cell.textContent = value ?? '';
+  row.appendChild(cell);
+  return cell;
+}
+
+function render() {
+  const {rows, selected, labels} = data;
+  if (theme) {
+    for (const [css, field] of Object.entries({text:'textColor', panel:'secondaryBackgroundColor',
+         background:'backgroundColor', accent:'primaryColor', font:'font'})) {
+      if (theme[field]) document.body.style.setProperty('--' + css, theme[field]);
+    }
+    document.body.style.setProperty('--border', 'color-mix(in srgb, var(--text), transparent 82%)');
+  }
+  const header = document.createElement('tr');
+  columns.forEach((key,col) => addCell(header, 'th', key === 'order' ? '#' : labels[key], 0, col));
+  head.replaceChildren(header);
+
+  const current = new Map(rows.map(row => [row.id, row]));
+  if (current.get(selected)?.parent) expanded.add(current.get(selected).parent);
+  const visibleGroups = new Set(rows.filter(row => row.group && (row.force_open || expanded.has(row.id)))
+                                    .map(row => row.id));
+  const next = rows.filter(row => !row.parent || visibleGroups.has(row.parent));
+  if (next.length !== visible.length || next.some((row,i) => row.id !== visible[i].id)) grid.reset();
+  visible = next;
+  const fragment = document.createDocumentFragment();
+  visible.forEach((row, i) => {
+    const rowIndex = i + 1, tr = document.createElement('tr');
+    tr.tabIndex = 0;
+    if (row.parent) tr.dataset.segment = '';
+    if (row.automatic) { tr.dataset.auto = ''; tr.title = labels.auto; }
+    if (!row.enabled) tr.dataset.off = '';
+    tr.setAttribute('aria-selected', row.id === selected);
+    // Keep cell selection in the browser. Refresh the parameter panel only on row changes.
+    tr.onclick = event => {
+      clearTimeout(rowClick);
+      if (event.target.closest('input,button,select,.grid-fill') || row.id === selected || event.shiftKey) return;
+      if (event.target.closest('.editable')) rowClick = setTimeout(() => select(row.id), 300);
+      else select(row.id);
+    };
+    tr.onkeydown = event => {
+      if (event.target === tr && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault();
+        event.stopPropagation();
+        select(row.id);
+      }
+    };
+    columns.forEach((key,col) => {
+      const value = key === 'order' && row.parent ? '↳ ' + (row.order ?? '') : read(rowIndex, col);
+      const cell = addCell(tr, 'td', key === 'enabled' ? '' : value, rowIndex, col);
+      if (key === 'order' && row.group && !row.force_open) {
+        const open = visibleGroups.has(row.id);
+        const toggle = document.createElement('button');
+        toggle.textContent = open ? '▾' : '▸';
+        toggle.setAttribute('aria-label', open ? labels.collapse : labels.expand);
+        toggle.setAttribute('aria-expanded', open);
+        toggle.onclick = () => {
+          if (open) {
+            expanded.delete(row.id);
+            if (current.get(selected)?.parent === row.id) { select(row.id); return; }
+          } else expanded.add(row.id);
+          render();
+        };
+        cell.appendChild(toggle);
+      }
+      if (key === 'enabled' && !row.parent && !row.automatic) {
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = valueOf(row, 'enabled');
+        check.setAttribute('aria-label', labels.enabled + ' ' + rowIndex);
+        check.onchange = () => select(row.id, [{id:row.id,field:'enabled',value:check.checked}]);
+        cell.appendChild(check);
+      }
+      if (editable(row, key)) {
+        cell.classList.add('editable');
+        cell.ondblclick = event => {
+          if (!event.target.closest('input,select,.grid-fill')) openEditor(rowIndex, col);
+        };
+      }
+      if (key === 'energy') cell.title = value ?? '';
+    });
+    fragment.appendChild(tr);
+  });
+  if (!visible.length) {
+    const empty = document.createElement('tr'), cell = document.createElement('td');
+    cell.textContent = labels.empty;
+    cell.colSpan = columns.length;
+    empty.appendChild(cell);
+    fragment.appendChild(empty);
+  }
+  const scroll = viewport.scrollTop;
+  body.replaceChildren(fragment);
+  viewport.scrollTop = scroll;
+  grid.paint();
+  if (selected !== lastSelected) {
+    const active = body.querySelector('[aria-selected="true"]');
+    if (active) {
+      const bounds = viewport.getBoundingClientRect();
+      const row = active.getBoundingClientRect();
+      const top = bounds.top + head.offsetHeight;
+      if (row.top < top) viewport.scrollTop -= top - row.top;
+      else if (row.bottom > bounds.bottom) viewport.scrollTop += row.bottom - bounds.bottom;
+    }
+    lastSelected = selected;
+  }
+  send('streamlit:setFrameHeight', {height: viewport.offsetHeight + 1});
+}
+
+window.addEventListener('message', event => {
+  if (event.data.type !== 'streamlit:render') return;
+  if (event.data.args.event_id === lastEvent) pending.clear();
+  data = event.data.args;
+  theme = event.data.theme;
+  render();
+});
+send('streamlit:componentReady', {apiVersion: 1});
+</script></body></html>

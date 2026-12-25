@@ -126,7 +126,8 @@ def load_annotation_database(path):
         embedded_id = re.search(r"\bLM[A-Z]{2}\d+\b", name)
         rows.append(dict(library_id=library_id, name=str(take("name", "common_name", "abbreviation", "title", "record_title", default=f"compound_{i+1}")),
                          source_library=Path(path).name,
-                         abbreviation=str(take("abbreviation")),
+                         abbreviation=str(take("abbreviation")), main_class=str(take("main_class")),
+                         chebi_id=str(take("chebi_id", "chebi")), inchikey=str(take("inchi_key")),
                          formula=formula, neutral_mass=mass, precursor_mz=precursor, adduct=adduct,
                          category=str(take("category", "compoundclass", "class", "main_class")),
                          polarity="neg" if polarity.startswith(("neg", "-")) else "pos" if polarity.startswith(("pos", "+")) else "",
@@ -351,11 +352,12 @@ def annotate_features(data, database, reference_spectra, *, adducts, mode="pos",
     database = database.copy()
     if "source_library" not in database:
         database["source_library"] = ""
-    if "abbreviation" not in database:
-        database["abbreviation"] = ""
+    for column in ("abbreviation", "chebi_id", "inchikey", "main_class"):
+        if column not in database:
+            database[column] = ""
     # Connect MGF names containing LM IDs to the curated LMSD sum abbreviations.
     descriptions = database[database["abbreviation"].fillna("").ne("")].drop_duplicates("database_id").set_index("database_id")
-    for column in ("abbreviation", "category"):
+    for column in ("abbreviation", "category", "chebi_id", "inchikey", "main_class"):
         mapped = database["database_id"].map(descriptions[column])
         database[column] = database[column].mask(database[column].fillna("").eq(""), mapped).fillna("")
     expanded = []
@@ -383,6 +385,7 @@ def annotate_features(data, database, reference_spectra, *, adducts, mode="pos",
         cache["observed"][spectrum_key] = observed
         base = dict(feature_id=feature_id, observed_mz=mz, theoretical_mz=np.nan, ppm_error=np.nan,
                     abs_ppm_error=np.nan, library_precursor_mz=np.nan, adduct="", name="", formula="", category="", database_id="", abbreviation="", source_library="",
+                    chebi_id="", inchikey="", main_class="",
                     isotope_similarity=np.nan, has_msms=bool(observation["scans"]),
                     msms_scan_number="; ".join(observation["scans"]), matched_fragments="[]",
                     msms_similarity=np.nan, n_matched_fragments=0, combined_score=0.,
@@ -401,7 +404,8 @@ def annotate_features(data, database, reference_spectra, *, adducts, mode="pos",
                 weights = [(iso_score, isotope_weight), (score, msms_weight)]
                 denominator = sum(w for s, w in weights if np.isfinite(s))
                 combined = sum(s*w for s, w in weights if np.isfinite(s)) / denominator if denominator else 0.
-                row = {**base, **{key: ion[key] for key in ["name", "formula", "category", "adduct", "database_id", "theoretical_mz", "library_id", "abbreviation", "source_library"]},
+                row = {**base, **{key: ion[key] for key in ["name", "formula", "category", "adduct", "database_id", "theoretical_mz", "library_id", "abbreviation", "source_library",
+                                                               "chebi_id", "inchikey", "main_class"]},
                        "isotope_similarity": iso_score, "msms_similarity": score,
                        "library_precursor_mz": ion["precursor_mz"],
                        "reference_msms_available": bool(len(reference)),

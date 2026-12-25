@@ -6,6 +6,7 @@ import pandas as pd
 import pyopenms as oms
 
 from scMM.file.io import load_single_file, sum_spec
+from scMM.file.lockmass import correction_factors
 
 
 def read_annotation_table(source, *, header=True, sheet_name=0):
@@ -154,7 +155,7 @@ def write_manual_annotation_columns(data, columns, matched, *, clear_unmatched=F
 
 
 def sum_cell_frames(data, source_paths, *, count=20, seed=42, active_only=True, sample_mode="total",
-                    mz_range=(100., 1000.), resolution_200=35000., points_per_fwhm=5., progress=None):
+                    mz_range=None, resolution_200=None, points_per_fwhm=5., progress=None):
     """Sample exclusively from explicitly selected sources using original frame_id."""
     if not source_paths:
         raise ValueError("请选择至少一个质谱源文件。")
@@ -172,6 +173,13 @@ def sum_cell_frames(data, source_paths, *, count=20, seed=42, active_only=True, 
     else:
         chosen = rng.choice(positions, size=min(int(count), len(positions)), replace=False)
     selected = data.obs.iloc[np.sort(chosen)]
+    processing = data.uns.get("processing", {})
+    if mz_range is None:
+        mz_range = processing.get("mz_range", (100., 1000.))
+    if resolution_200 is None:
+        resolution_200 = processing.get("resolution", 35000.)
+    records = {record["source_file"]: record for record in data.uns.get("lockmass", {}).get("files", {}).values()}
+    factors = {}
     experiment = oms.MSExperiment()
     reports = []
     for index, (source, path) in enumerate(source_paths.items()):
@@ -180,18 +188,22 @@ def sum_cell_frames(data, source_paths, *, count=20, seed=42, active_only=True, 
             progress(index / (len(source_paths) + 1), f"读取 {source} · 选用 {len(frames)} 个细胞帧")
         if len(frames):
             raw, _ = load_single_file(str(Path(path).expanduser()), format="auto")
+            source_factors = correction_factors(records.get(source)) or {}
             for frame in frames:
                 if frame < 0 or frame >= raw.size():
                     raise ValueError(f"{source} 的 frame_id={frame} 超出文件范围，请确认源文件对应关系。")
                 spectrum = raw[int(frame)]
                 if spectrum.getMSLevel() != 1:
                     raise ValueError(f"{source} 的 frame_id={frame} 为 MS{spectrum.getMSLevel()}，请确认源文件对应关系。")
+                if frame in source_factors:
+                    factors[experiment.size()] = source_factors[frame]
                 experiment.addSpectrum(spectrum)
             del raw
         reports.append(dict(source_file=source, path=str(path), n_cell_frames=len(frames), frame_ids=frames.tolist()))
     if progress:
         progress(len(source_paths) / (len(source_paths) + 1), f"叠加 {experiment.size()} 个 MS1 细胞帧")
-    summed = sum_spec(experiment, mz_range=mz_range, resolution_200=resolution_200, points_per_fwhm=points_per_fwhm)
+    summed = sum_spec(experiment, mz_range=mz_range, resolution_200=resolution_200, points_per_fwhm=points_per_fwhm,
+                      centroid_profile=processing.get("centroid_profile"), lockmass_factors=factors or None)
     mz, intensity = summed.get_peaks()
     if progress:
         progress(1., "细胞帧叠加完成")

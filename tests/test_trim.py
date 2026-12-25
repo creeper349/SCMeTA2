@@ -121,7 +121,7 @@ def test_import_panel_passes_frame_selection_to_processing(tmp_path, monkeypatch
     def process(config, **kwargs):
         configs.append((config, kwargs["workflow_assets"]))
         return CyESIData(X=np.ones((1, 1))), Path(config.output_path), None
-    monkeypatch.setattr("scMM.workflows.run_processing", process)
+    monkeypatch.setattr("scMM.background.run_processing_job", process)
     app = AppTest.from_string('''
 import streamlit as st
 from scMM.webapp import _state, page_data
@@ -129,10 +129,10 @@ _state(st)
 page_data()
 ''', default_timeout=30).run()
     assert not app.exception
-    panel = next(p for p in app.expander if p.label.startswith("文件裁剪"))
-    assert panel.proto.expanded is False
     radio = next(w for w in app.radio if w.label == "输入模式")
     radio.set_value(radio.options[1]).run()
+    assert not app.expander
+    assert any(h.value.startswith("文件裁剪") for h in app.subheader)
     app.text_input(key="input_path").set_value(str(source)).run()
     app.button(key="trim_load").click().run()
     next(w for w in app.radio if w.label == "裁剪方式").set_value("时间与帧序号").run()

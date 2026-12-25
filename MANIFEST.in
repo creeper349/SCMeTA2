@@ -3,8 +3,13 @@ prune dist
 prune tests
 global-exclude __pycache__
 global-exclude *.py[cod]
+include scMM/workbench.css
 recursive-include scMM/config *.json
 recursive-include scMM/locales *.json
-recursive-include scMM/file *.ps1
+include scripts/build_spectra.py
+include scripts/build_denoise.py
+include docs/spectrum_acceleration.md
+recursive-include scMM/file *.ps1 *.pyx *.pxi *.h *.cs
+recursive-include scMM/util _denoise*.c _denoise*.h _denoise*.S
 recursive-include scMM/components *.html *.js LICENSE*
 recursive-include docs/images *.png

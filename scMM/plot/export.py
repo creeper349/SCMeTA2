@@ -19,6 +19,9 @@ def render_figure(figure, *, file_format="svg", width=8, height=6, dpi=300,
                   legend_location="best", xscale="linear", yscale="linear",
                   xlim=None, ylim=None, annotation_size=None, active_color=None,
                   distribution_kind=None, distribution_colors=None, significance_mode=None):
+    # Headless exports can run before the first QC plot sets a backend.
+    if mpl.__version_info__[:2] >= (3, 10) and mpl.get_backend(auto_select=False) is None:
+        mpl.use("Agg")
     if isinstance(figure.layout.meta, dict) and figure.layout.meta.get("scmm_plot") == "volcano":
         params = locals().copy()
         params.pop("figure")

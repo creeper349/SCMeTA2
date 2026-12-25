@@ -551,3 +551,26 @@ def test_untargeted_differential_summary_is_displayed_and_exported():
     assert not app.error
     assert {"direction", "regulation", "FC", "FDR"} <= set(app.session_state.result_table.columns)
     assert any({"FC", "FDR"} <= set(table.value.columns) for table in app.dataframe)
+
+
+def test_compact_sections_and_visible_activity_log():
+    from scMM import webapp
+
+    app = AppTest.from_file(str(Path(webapp.__file__)), default_timeout=35).run()
+    assert not app.exception
+    assert not any(box.key == "ui_layout" for box in app.selectbox)
+    assert not app.expander
+    assert any(item.value == "运行记录" for item in app.main.subheader)
+    assert any(item.value == "导入插件" for item in app.sidebar.subheader)
+    compact_tree = [item.type for item in app.main]
+    assert compact_tree.index("radio") < compact_tree.index("code")
+
+    app.text_input(key="input_path").set_value("demo.h5ad").run()
+    assert app.text_input(key="input_path").value == "demo.h5ad"
+    mode = app.radio(key="data_input_mode_widget")
+    mode.set_value(mode.options[1]).run()
+    assert not app.exception
+    assert not app.expander
+    headings = [item.value for item in app.main.subheader]
+    assert {"处理流程", "模板与方法文件", "输出与运行设置", "文件裁剪（逐文件时间 / 帧序号）"} <= set(headings)
+    assert headings[-1] == "运行记录"

@@ -1,9 +1,8 @@
 """Read acquisition settings without loading spectral intensity arrays."""
+from math import isfinite
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
-
-import numpy as np
 
 
 def resolve_ms_files(inputs):
@@ -76,7 +75,7 @@ def read_acquisition_settings(paths):
             else:
                 windows, resolutions, count = _xml_settings(path)
             windows = [(low, high) for low, high in windows if 0 < low < high]
-            resolutions = [value for value in resolutions if np.isfinite(value) and value > 0]
+            resolutions = [value for value in resolutions if isfinite(value) and value > 0]
             row.update(scans=count, windows=windows, resolutions=sorted(set(resolutions)))
         except Exception as exc:
             row["error"] = str(exc)

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import partial
 
+from scMM.ui_layout import section
 from .plugins import PluginRegistry
 
 
@@ -38,13 +39,14 @@ def render(st, callback, key):
 
 def controls(st):
     plugins = registry(st)
-    with st.sidebar.expander("导入插件"):
+    with section(st.sidebar, "导入插件"):
         st.caption("Python 插件可访问本机和当前数据。请仅导入你信任的插件。")
         upload = st.file_uploader("插件包（ZIP）", type=["zip"], key="scmm_plugin_upload")
         if st.button("信任并导入插件", disabled=upload is None):
             try:
                 plugins.load(upload.getvalue())
-                st.success("插件已加载。")
+                st.toast("插件已加载。")
+                st.rerun()
             except (Exception, SystemExit) as exc:
                 st.error(f"插件导入失败：{exc}")
         if plugins.plugins:
@@ -63,7 +65,7 @@ def _entries(st, page, under=None):
 
 def sections(st, page, under=None):
     for title, callback, key in _entries(st, page, under):
-        with st.expander(title):
+        with section(st, title):
             render(st, callback, key)
 
 

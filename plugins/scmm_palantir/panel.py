@@ -17,7 +17,7 @@ def render(context):
         import subprocess
         import sys
 
-        st.info("首次使用需要在 SCMeTA2 的 Python 环境中安装 Palantir。")
+        st.info("首次使用需要在 SCMeTA 的 Python 环境中安装 Palantir。")
         if not st.button("安装 Palantir 依赖", key=f"{key}_install"):
             return
 
@@ -72,7 +72,8 @@ def render(context):
     waypoints = c.number_input(
         "Palantir 路标数", 2, len(roots), min(1200, len(roots)), key=f"{key}_waypoints"
     )
-    with st.expander("Palantir 高级参数"):
+    with st.container():
+        st.subheader("Palantir 高级参数", anchor=False)
         a, b, c = st.columns(3)
         alpha = a.number_input("扩散核归一化 α", 0.0, 1.0, 0.0, 0.1, key=key + "_alpha")
         seed = b.number_input("随机种子", 0, 2147483647, 42, key=key + "_seed")

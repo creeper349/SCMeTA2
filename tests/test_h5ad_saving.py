@@ -80,7 +80,7 @@ page_data()
         configurations.append(config)
         return example_data(), Path(config.output_path), None
 
-    monkeypatch.setattr("scMM.workflows.run_processing", process)
+    monkeypatch.setattr("scMM.background.run_processing_job", process)
     app.text_input(key="input_path").set_value(str(tmp_path / "input.mzML"))
     next(button for button in app.button if button.label == "开始峰提取").click().run()
     assert not app.exception

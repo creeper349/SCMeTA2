@@ -25,7 +25,7 @@ def _assembly_directory() -> Path:
     if missing:
         raise RuntimeError(
             "Thermo RawFileReader assemblies are unavailable. Run "
-            "setup_thermo_raw.ps1 from the scmm Conda environment, or set "
+            "setup_scmm.cmd --raw-only in the SCMeTA folder, or set "
             "SCMM_THERMO_RAW_DLL_DIR to the directory containing the official DLLs."
         )
     return directory.resolve()

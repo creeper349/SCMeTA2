@@ -1,10 +1,48 @@
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
-import pyopenms as oms
 from scipy.ndimage import median_filter, label, uniform_filter1d
 from tqdm.auto import tqdm
 
-from .parallel import ordered_map, worker_count
+from .constants import DEFAULT_REFERENCE_NOISE_FLOOR
+from .parallel import run_blocks
+
+
+def _spectrum_windows(values, width, statistic, stride=1, workers=1):
+    """Reduce full windows in blocks. Preserve the shorter windows at both ends."""
+    n = len(values)
+    radius = width // 2
+    centers = np.arange(0, n, stride, dtype=np.int64)
+    if centers[-1] != n - 1:
+        centers = np.append(centers, n - 1)
+    result = np.empty(len(centers), dtype=np.float64)
+    first = last = 0
+    if width <= n:
+        first, last = np.searchsorted(centers, (radius, n - radius))
+        windows = np.lib.stride_tricks.sliding_window_view(values, width)
+        block = max(1, 262144 // width)
+
+        def reduce_block(start):
+            stop = min(start + block, last)
+            # Advanced indexing copies the windows so reducers can partition them in place.
+            result[start:stop] = statistic(windows[centers[start:stop] - radius])
+
+        if not np.isfinite(values).all():
+            workers = 1
+        run_blocks(reduce_block, range(first, last, block), workers)
+    for edge in (range(first), range(last, len(centers))):
+        for j in edge:
+            i = centers[j]
+            result[j] = statistic(values[max(0, i - radius):i + radius + 1])
+    return result if stride == 1 else np.interp(np.arange(n), centers, result)
+
+
+def _spectrum_mad(windows):
+    deviation = windows - np.median(windows, axis=-1, keepdims=True)
+    np.abs(deviation, out=deviation)
+    return np.median(deviation, axis=-1, overwrite_input=True)
+
 
 def filter_spectrum(
     spec: oms.MSSpectrum,
@@ -14,9 +52,13 @@ def filter_spectrum(
     snr_threshold: float = 3.0,
     keep_negative: bool = False,
     return_snr: bool = False,
-    baseline_stride: int = 10,  
+    baseline_stride: int = 10,
     dtype=np.float32,
+    *,
+    stat_workers: int = 1,
 ):
+    import pyopenms as oms
+
     output_dtype = np.dtype(dtype)
     if output_dtype.kind != "f":
         raise TypeError("dtype must be a floating-point dtype.")
@@ -43,48 +85,13 @@ def filter_spectrum(
     noise_window = _make_odd(noise_window)
     baseline_stride = max(1, int(baseline_stride))
 
-    n = intensity.size
-    eps = 1e-12
+    def quantile(windows):
+        return np.quantile(windows, baseline_quantile, axis=-1, overwrite_input=windows.ndim == 2)
 
-    if baseline_stride == 1:
-        baseline = np.empty(n, dtype=np.float64)
-        hw_b = baseline_window // 2
-        for i in range(n):
-            left = max(0, i - hw_b)
-            right = min(n, i + hw_b + 1)
-            baseline[i] = np.quantile(intensity[left:right], baseline_quantile)
-    else:
-        anchor_idx = np.arange(0, n, baseline_stride, dtype=np.int64)
-        if anchor_idx[-1] != n - 1:
-            anchor_idx = np.append(anchor_idx, n - 1)
-
-        anchor_baseline = np.empty(anchor_idx.size, dtype=np.float64)
-        hw_b = baseline_window // 2
-
-        for j, i in enumerate(anchor_idx):
-            left = max(0, i - hw_b)
-            right = min(n, i + hw_b + 1)
-            anchor_baseline[j] = np.quantile(intensity[left:right], baseline_quantile)
-
-        baseline = np.interp(
-            np.arange(n, dtype=np.float64),
-            anchor_idx.astype(np.float64),
-            anchor_baseline
-        )
-
+    baseline = _spectrum_windows(intensity, baseline_window, quantile, baseline_stride, stat_workers)
     residual = intensity - baseline
-    noise = np.empty(n, dtype=np.float64)
-    hw_n = noise_window // 2
-
-    for i in range(n):
-        left = max(0, i - hw_n)
-        right = min(n, i + hw_n + 1)
-        local_res = residual[left:right]
-
-        med = np.median(local_res)
-        mad = np.median(np.abs(local_res - med))
-        sigma = 1.4826 * mad
-        noise[i] = max(sigma, eps)
+    mad = _spectrum_windows(residual, noise_window, _spectrum_mad, workers=stat_workers)
+    noise = np.maximum(1.4826 * mad, 1e-12)
 
     signal = residual.copy()
     if not keep_negative:
@@ -117,11 +124,52 @@ def filter_spectrum(
         return out_spec, snr
     return out_spec
 
-def _filter(data:np.ndarray, size:int = 10, filter = median_filter, **filter_kwargs):
-    return filter(data, size = (size, 1), **filter_kwargs)
+def _filter_complete(data, size, filter, options):
+    if (filter is not median_filter or options or data.dtype not in (np.float32, np.float64)
+            or not data.size or size <= 1):
+        return filter(data, size=(size, 1), **options)
+
+    # Pad each EIC independently so SciPy's 1D median cannot mix adjacent features.
+    left = size // 2
+    traces = np.pad(np.ascontiguousarray(data.T), ((0, 0), (left, (size - 1) // 2)), mode="symmetric")
+    # A strict majority of zeros fixes the median even for signed traces and even windows.
+    prefix = np.empty((len(traces), traces.shape[1] + 1), dtype=np.int32)
+    prefix[:, 0] = 0
+    np.cumsum(traces != 0, axis=1, dtype=np.int32, out=prefix[:, 1:])
+    active = (prefix[:, size:] - prefix[:, :-size]).max(axis=1) >= (size + 1) // 2
+    del prefix
+    if active.all():
+        filtered = median_filter(traces.ravel(), size=size).reshape(traces.shape)
+        return filtered[:, left:left + len(data)].T.copy(order="C")
+    baseline = np.zeros(data.shape, dtype=data.dtype)
+    if active.any():
+        selected = traces[active]
+        filtered = median_filter(selected.ravel(), size=size).reshape(selected.shape)
+        baseline[:, active] = filtered[:, left:left + len(data)].T
+    return baseline
 
 
-DEFAULT_REFERENCE_NOISE_FLOOR = 1.0
+def _filter(data: np.ndarray, size: int = 10, filter=median_filter, **filter_kwargs):
+    complete = np.isfinite(data).all(axis=0)
+    if complete.all():
+        return _filter_complete(data, size, filter, filter_kwargs)
+
+    baseline = np.full_like(data, np.nan)
+    if complete.any():
+        baseline[:, complete] = _filter_complete(data[:, complete], size, filter, filter_kwargs)
+    for column in np.flatnonzero(~complete):
+        trace = data[:, column]
+        valid = np.isfinite(trace)
+        if not valid.any():
+            continue
+        if filter is median_filter:
+            # Keep the original frame grid and SciPy's reflected boundary.
+            padded = np.pad(np.where(valid, trace, np.nan), (size // 2, (size - 1) // 2), mode="symmetric")
+            rolling = pd.Series(padded).rolling(size, min_periods=1).median()
+            baseline[:, column] = rolling.to_numpy()[size - 1:]
+        else:
+            baseline[valid, column] = filter(trace[valid, None], size=(size, 1), **filter_kwargs)[:, 0]
+    return baseline
 
 
 def find_cell_peaks(
@@ -279,8 +327,9 @@ def detect_cell_windows(
     eps = np.finfo(output_dtype).eps
     ratio_denominator = np.where(reference_baseline == 0, reference_noise_floor,
                                  np.maximum(reference_baseline, eps))
-    reference_ratio = reference_signal / ratio_denominator
-    reference_masks = reference_ratio > float(cell_signal_threshold)
+    valid = np.isfinite(reference_signal)
+    reference_ratio = np.divide(reference_signal, ratio_denominator, out=np.zeros_like(reference_signal), where=valid)
+    reference_masks = valid & (reference_ratio > float(cell_signal_threshold))
     cell_mask = (
         np.any(reference_masks, axis=1)
         if reference_mode == "union"
@@ -318,7 +367,7 @@ def detect_cell_windows(
     )
     apex = peaks["feature_apex_frames"]
     snr = peaks["snr"]
-    above_ratio = reference_masks[apex, ref_columns]
+    above_ratio = (apex >= 0) & reference_masks[apex, ref_columns]
     ref_passed = above_ratio & (snr > 0) & (snr >= reference_snr_threshold)
     combine = np.any if reference_mode == "union" else np.all
     widths = _reference_fwhm_seconds(reference_signal, reference_baseline, window_ranges, apex, above_ratio, rt_seconds)
@@ -346,6 +395,25 @@ def background_pulse_heights(signal, baseline_window, in_background=None):
     return heights
 
 
+def _window_groups(ranges):
+    """Group inclusive windows by length while retaining their original row indices."""
+    starts, stops = np.asarray(ranges, dtype=np.intp).reshape(-1, 2).T
+    widths = stops - starts + 1
+    for width in np.unique(widths):
+        rows = np.flatnonzero(widths == width)
+        yield rows, starts[rows, None] + np.arange(width)
+
+
+def _window_apex(residual, groups, n_cells):
+    apex = np.empty((n_cells, residual.shape[1]), dtype=np.intp)
+    for rows, frames in groups:
+        if frames.shape[1] == 1:
+            apex[rows] = frames
+        else:
+            apex[rows] = frames[:, :1] + np.argmax(residual[frames], axis=1)
+    return apex
+
+
 def denoise_cell_features(
     data, windows, *, reference_indices=(), baseline_filter=median_filter,
     baseline_window=51, noise_window=51, dtype=np.float32, feature_block_size=256,
@@ -360,8 +428,8 @@ def denoise_cell_features(
     X = data.to_numpy(dtype=output_dtype, copy=False)
     n_features = X.shape[1]
     cell_mask = windows.get("noise_exclusion_mask", windows["cell_mask"])
-    window_slices = [slice(start, stop + 1) for start, stop in windows["window_ranges"]]
-    n_cells = len(window_slices)
+    n_cells = len(windows["window_ranges"])
+    groups = list(_window_groups(windows["window_ranges"]))
     reference_indices = np.asarray(reference_indices, dtype=np.int64)
     reference_noise_floor = windows["reference_noise_floor"]
     baseline_full = np.empty_like(X) if return_full_baseline else None
@@ -370,12 +438,57 @@ def denoise_cell_features(
     cell_matrix = np.zeros((n_cells, n_features), dtype=output_dtype)
     feature_snr = np.zeros((n_cells, n_features), dtype=np.float64)
     non_cell = (~cell_mask).astype(np.float64)[:, None]
-    count = uniform_filter1d(non_cell, size=noise_window, axis=0, mode="constant", cval=0.0) * noise_window
+
+    def window_sum(values=1., positions=Ellipsis):
+        # A contiguous, disposable time axis lets the filter reuse the weighted input.
+        block = np.multiply(values, non_cell.T, order="C")
+        uniform_filter1d(block, size=noise_window, axis=-1, mode="constant", output=block)
+        sums = block.T[positions]
+        sums *= noise_window
+        return sums
+
+    count = window_sum()
+    from ._denoise_fast import prepare
+
+    native = prepare(X, cell_mask, windows["window_ranges"], count, baseline_window, noise_window,
+                     feature_block_size, baseline_filter is median_filter and not filter_kwargs)
+
+    def background_noise(samples, local_refs):
+        # Keep NumPy's reduction order and dtype identical across both paths.
+        background = samples[~cell_mask]
+        if background.shape[0] > 1:
+            global_noise = np.std(background, axis=0, ddof=1)
+        elif "noise_exclusion_mask" in windows:
+            global_noise = np.full(samples.shape[1], reference_noise_floor)
+        else:
+            global_noise = np.std(samples, axis=0)
+            global_noise[local_refs] = 0
+        if np.ma.isMaskedArray(global_noise):
+            global_noise = global_noise.filled(reference_noise_floor)
+        ref_global_noise = global_noise[local_refs]
+        global_noise[local_refs] = np.where(ref_global_noise > eps, ref_global_noise, reference_noise_floor)
+        return np.maximum(global_noise, eps)
 
     def extract_block(col_start):
         col_stop = min(col_start + feature_block_size, n_features)
         local_refs = reference_indices[(reference_indices >= col_start) & (reference_indices < col_stop)] - col_start
         X_block = X[:, col_start:col_stop]
+        fast = native.residual(X_block, baseline_full is not None) if native else None
+        if fast is not None:
+            residual, baseline = fast
+            measured = native.measure(residual, background_noise(residual, local_refs),
+                                      noise_full is not None, apex_frames is not None)
+            if measured is not None:
+                target = slice(col_start, col_stop)
+                cell_matrix[:, target], feature_snr[:, target] = measured[:2]
+                if baseline_full is not None:
+                    baseline_full[:, target] = baseline
+                if apex_frames is not None:
+                    apex_frames[:, target] = measured[2]
+                if noise_full is not None:
+                    noise_full[:, target] = measured[3]
+                return
+
         baseline = _filter(
             X_block,
             size=baseline_window,
@@ -386,68 +499,69 @@ def denoise_cell_features(
         if baseline_full is not None:
             baseline_full[:, col_start:col_stop] = baseline
 
-        sum_ = uniform_filter1d(
-            residual * non_cell,
-            size=noise_window,
-            axis=0,
-            mode="constant",
-            cval=0.0,
-        ) * noise_window
-        sum_sq = uniform_filter1d(
-            residual * residual * non_cell,
-            size=noise_window,
-            axis=0,
-            mode="constant",
-            cval=0.0,
-        ) * noise_window
-        mean = np.divide(sum_, count, out=np.zeros_like(sum_), where=count > 0)
+        missing = ~np.isfinite(residual)
+        has_missing = missing.any()
+        if has_missing:
+            residual[missing] = -np.inf
+        cols = np.arange(col_stop - col_start)
+        apex = _window_apex(residual, groups, n_cells)
+        signal = residual[apex, cols]
+
+        # Preserve every frame in the running sums. Only diagnostics need a full noise grid.
+        local_count = window_sum(~missing.T) if has_missing else count
+        if has_missing:
+            residual[missing] = 0.
+        positions = (apex, cols) if noise_full is None else Ellipsis
+        if noise_full is None:
+            local_count = local_count[apex, cols if has_missing else 0]
+        sum_ = window_sum(residual.T, positions)
+        sum_sq = window_sum((residual * residual).T, positions)
+        mean = np.divide(sum_, local_count, out=np.zeros_like(sum_), where=local_count > 0)
         variance = (
-            np.divide(sum_sq, count, out=np.zeros_like(sum_sq), where=count > 1)
+            np.divide(sum_sq, local_count, out=np.zeros_like(sum_sq), where=local_count > 1)
             - mean * mean
         )
         noise = np.sqrt(np.maximum(variance, 0.0))
 
-        background = residual[~cell_mask]
-        if background.shape[0] > 1:
-            global_noise = np.nanstd(background, axis=0, ddof=1)
-        elif "noise_exclusion_mask" in windows:
-            global_noise = np.full(col_stop - col_start, reference_noise_floor)
-        else:
-            global_noise = np.nanstd(residual, axis=0)
-            global_noise[local_refs] = 0
-        ref_global_noise = global_noise[local_refs]
-        global_noise[local_refs] = np.where(ref_global_noise > eps, ref_global_noise, reference_noise_floor)
-        global_noise = np.maximum(global_noise, eps)
+        samples = np.ma.array(residual, mask=missing) if has_missing else residual
+        global_noise = background_noise(samples, local_refs)
         noise = np.where(
-            (count > 1) & (noise > eps), noise, global_noise[None, :]
+            (local_count > 1) & (noise > eps), noise, global_noise[None, :]
         )
         if noise_full is not None:
             noise_full[:, col_start:col_stop] = noise
+            noise = noise[apex, cols]
 
-        for cell_i, slc in enumerate(window_slices):
-            corrected_window = residual[slc]
-            apex_local = np.argmax(corrected_window, axis=0)
-            feature_index = np.arange(col_stop - col_start)
-            corrected_apex = np.maximum(
-                corrected_window[apex_local, feature_index], 0.0
-            )
-            absolute_apex = slc.start + apex_local
-            if apex_frames is not None:
-                apex_frames[cell_i, col_start:col_stop] = absolute_apex
-            local_noise = noise[absolute_apex, feature_index]
-            snr = corrected_apex / np.maximum(local_noise, eps)
-            cell_matrix[cell_i, col_start:col_stop] = corrected_apex
-            feature_snr[cell_i, col_start:col_stop] = snr
+        if has_missing:
+            invalid = ~np.isfinite(signal)
+            signal[invalid] = np.nan
+            apex[invalid] = -1
+        if apex_frames is not None:
+            apex_frames[:, col_start:col_stop] = apex
+        corrected_apex = np.maximum(signal, 0.0)
+        cell_matrix[:, col_start:col_stop] = corrected_apex
+        feature_snr[:, col_start:col_stop] = corrected_apex / np.maximum(noise, eps)
+
     starts = range(0, n_features, feature_block_size)
-    workers = min(worker_count(parallel_workers), max(1, len(starts)))
-    progress = tqdm(ordered_map(extract_block, starts, workers), total=len(starts),
-                    desc="Cell feature extraction", unit="block", disable=not show_progress)
-    for block_number, _ in enumerate(progress, 1):
-        if progress_callback is not None:
-            progress_callback(block_number / len(starts), f"特征提取 block {block_number}/{len(starts)}")
+    with tqdm(total=len(starts), desc="Cell feature extraction", unit="block", disable=not show_progress) as progress:
+        def completed(block_number):
+            progress.update()
+            if progress_callback is not None:
+                progress_callback(block_number / len(starts), f"特征提取 block {block_number}/{len(starts)}")
+
+        run_blocks(extract_block, starts, parallel_workers, completed)
 
     return {"intensity": cell_matrix, "snr": feature_snr, "baseline": baseline_full,
             "feature_noise": noise_full, "feature_apex_frames": apex_frames}
+
+
+def zero_fraction(intensity, valid=None):
+    """Fraction of non-detections among events with an evaluable EIC."""
+    if valid is None:
+        return np.mean(intensity == 0, axis=0) if len(intensity) else np.ones(intensity.shape[1])
+    total = valid.sum(axis=0)
+    zeros = np.count_nonzero((intensity == 0) & valid, axis=0)
+    return np.divide(zeros, total, out=np.full(total.shape, np.nan), where=total > 0)
 
 
 def quantify_cell_features(data, windows, peaks, feature_snr_threshold=3.0, max_zero_fraction=0.9):
@@ -455,10 +569,10 @@ def quantify_cell_features(data, windows, peaks, feature_snr_threshold=3.0, max_
     if not 0 <= max_zero_fraction <= 1:
         raise ValueError("max_zero_fraction must be between 0 and 1")
     cell_matrix = np.where(peaks["snr"] >= float(feature_snr_threshold), peaks["intensity"], 0)
-    if len(cell_matrix):
-        zero_fraction_values = np.mean(cell_matrix == 0, axis=0)
-    else:
-        zero_fraction_values = np.ones(data.shape[1], dtype=np.float64)
+    valid = np.isfinite(peaks["snr"])
+    if valid.all():
+        valid = None
+    zero_fraction_values = zero_fraction(cell_matrix, valid)
     keep_mask = zero_fraction_values <= max_zero_fraction
     cell_df = pd.DataFrame(
         cell_matrix[:, keep_mask],
@@ -475,6 +589,9 @@ def quantify_cell_features(data, windows, peaks, feature_snr_threshold=3.0, max_
         "zero_fraction": pd.Series(zero_fraction_values, index=data.columns),
         "kept_columns": pd.Series(keep_mask, index=data.columns),
     }
+    if valid is not None:
+        result["eic_valid"] = valid[:, keep_mask].astype(np.uint8)
+        result["feature_snr"][result["eic_valid"] == 0] = 0.
     if peaks["feature_noise"] is not None:
         result.update(feature_noise=peaks["feature_noise"], feature_apex_frames=peaks["feature_apex_frames"])
     return result

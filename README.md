@@ -46,6 +46,8 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 首次使用时，完整解压发行包，依次运行 `setup_scmm.cmd` 和 `start_scmm.cmd`。配置脚本复用已有环境并补齐缺失依赖，缺少 Conda 时自动下载官方 Miniconda，经用户确认许可条款后安装。Thermo RAW 读取组件在用户选择安装后配置。浏览器访问 `http://127.0.0.1:8501`。
 
+所有页面统一使用紧凑布局。相关功能按标签页分组，各节内容直接展示。页面底部的「运行记录」可滚动查看最近的输出。任务失败时，页面顶部显示失败步骤、进度和原因。前往「运行记录」可复制完整堆栈，或下载该任务的错误报告。
+
 已经安装过 SCMeTA2 的电脑，可先备份分析结果和自定义参数，将新版本源码更新到原软件目录，保留 `.scmm-env`，再运行一次 `setup_scmm.cmd` 和 `start_scmm.cmd`。自定义默认参数位于 `scMM/config/defaults.json`，更新后可按需合并到新配置中。详细步骤见[安装与更新说明](INSTALL_SCMM_GUI.md)。
 
 ## Analysis workflow
@@ -55,17 +57,27 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 “参数比较与建议”可在相同细胞上逐个试验聚类数、图分辨率或邻居数，以及 DBSCAN 的 `eps` 或 `min_samples`。例如，可固定邻居数，比较多个 Leiden 分辨率，再按最低细胞覆盖率与优先指标选值。页面显示与当前参数的差值和各指标的变化曲线。可将比较表下载为 CSV，也可把任一候选的细胞标签写入新的 `obs` 列。
 
-数据导入默认使用「先找细胞，再提特征」。该流程先用参考离子 EIC 定位细胞，再叠加通过判定的细胞帧、提取候选 m/z 并定量。可从「模板与方法文件」切换内置流程，也可在流程图中添加节点和连线。所有内置流程的 EIC 节点默认使用「每个目标取最近质心」，并启用「复用文件中的质心峰表」。两种质心匹配规则都可以复用峰表。需要从 Profile 重算质心时，EIC 统一对可能命中目标 m/z 窗口的峰做定向计算。
+数据导入默认使用「先找细胞，再提特征」。该流程先用参考离子 EIC 定位细胞，再叠加通过判定的细胞帧、提取候选 m/z 并定量。可从「模板与方法文件」切换内置流程，也可在流程图中添加节点和连线。预设 EIC 节点默认使用「每个目标取最近质心」，并启用「复用原始 Profile 帧附带的质心峰表」。
+
+**有效质谱帧 → 更多设置** 集中配置 Centroid 重建。软件逐帧读取谱图类型，缺少类型标记时依据采样点分布推断。原始 Profile 帧保留采样值。Centroid 帧先应用已启用的 lockmass 校正，再按峰形和分辨率重建为 Profile，供谱图叠加和三种 EIC 算法共用。重建帧的质心匹配从重建曲线重新提峰。原始 TIC 和单帧原谱仍可在预览页查看。
+
+默认按峰顶高度重建高斯峰，每个半高全宽采样 5 点，每侧计算 2.5 个半高全宽。也可选择积分面积、洛伦兹峰或伪 Voigt 峰。重建峰宽为 `FWHM = m / R(m) × 峰宽倍数`。分辨率模型可选 Orbitrap、恒定分辨率或自定义幂律。请根据仪器的分辨率标定选择模型。处理流程的参数和帧类型计数分别保存到 H5AD 的 `uns["processing"]["centroid_profile"]` 与 `uns["processing"]["frame_types"]`。
 
 「逐文件寻峰，取候选 m/z 并集」先独立寻峰，再按 ppm 合并质量轴并用这条轴对各文件定量。需要让每个文件沿用各自的候选质量轴时，使用「逐文件寻峰与定量，再合并结果」。
 
 在画布上添加「导入叠加谱」并连接「提取候选 m/z」，或添加「导入 m/z 清单」并直接连接「提取 EIC」的目标 m/z 输入。选中导入节点可上传 CSV、TSV 或 TXT；叠加谱应有 m/z 和强度两列，清单每行一个 m/z。完成提峰后，可以下载各叠加谱、候选或最终特征清单，以及流程生成的候选 m/z 并集。
 
-「并行提峰」默认关闭。开启后可以指定并发数或使用全部逻辑处理器。逐帧叠谱、EIC 提取和逐特征块降噪可使用多个线程，处理文件和流程节点仍按顺序进行。
+在「数据导入与峰提取」的流程图中选中参考离子 EIC、特征 EIC、跨文件叠加质谱、逐文件叠加质谱或特征降噪，在「按文件并行」中选择关闭、自动或指定进程数。每个节点独立保存设置，默认串行。安装后优先使用 C/Cython 内核。点击顶部「CPU 与内存占用」展开监控，点击「停止计算」可结束正在运行的提峰任务。[设置与运行说明](docs/spectrum_acceleration.md)
 
 点击流程图上的节点，在下方修改该节点的参数。参考离子 EIC 和特征 EIC 可以分别选择窗口提取、质心匹配或 Profile 线性插值。「保存流程」将节点、连线、布局和各节点的参数保存为 `.SCMeTA2-workflow.json`，「保存参数」将各节点参数单独保存为 `.SCMeTA2-params.json`。通过「加载配置」可直接打开两种文件。换批次时在数据导入页选择质谱文件，并为导入节点选择相应的谱图或清单。H5AD 的 `uns["processing_workflow"]` 保留本次流程和生效参数。
 
 可在左侧“导入插件”加载可信 ZIP 插件包。Palantir 作为独立插件提供，导入后出现在“降维、聚类与轨迹”中。插件扩展入口和示例见 [SCMeTA2 插件指南](docs/plugins.md)。
+
+### 代谢物富集分析
+
+在「统计与监督学习 → 代谢物富集分析」选择或上传 `.obo` 或 `.obo.gz` 文件。脂质分析可手动选择 [`lib/LION.obo`](lib/LION.obo)。指定注释来源，点击「预览本体映射」核对覆盖率。
+
+在「按 obs 分组比较」中选择 `obs` 分组列和参与比较的组别。选两组时按选择顺序比较 A 与 B，可分别分析上调和下调物质。选三组及以上时，程序用单因素 ANOVA 或 Kruskal–Wallis 检验整体差异，以显著物质或无方向的统计量进行富集分析。超几何检验、Signed KS 和 GSEA 均支持 S2IsoMEr 候选抽样。点击气泡或柱条可查看命中物质。详见[富集分析使用说明](docs/metabolite_enrichment.md)。
 
 ### 趋势、批次校正与预测
 
@@ -85,7 +97,8 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 - Process a single file or a batch using the workflow canvas. Sum spectra across files before peak picking, merge candidate lists into one axis before quantification, or quantify each file on its own axis and merge the results. The cell-first template derives candidate peaks from confirmed cell frames and uses the full eligible frame range to estimate background noise.
 - Use **Save workflow** to save the graph and settings as JSON, or **Save parameters** to save settings for application to an existing graph. Open either file with **Load configuration**. Select the current batch and any external spectrum or m/z list after loading.
 - Set the m/z range, instrument resolution, resampling density, reference ions, baseline windows, and signal thresholds.
-- Peak extraction runs serially by default. **Parallel peak extraction** runs spectrum summing, EIC extraction, and feature denoising with a selected number of workers or all logical CPUs. In the CLI, use `--workers N` or `--workers 0` for all logical CPUs.
+- Select a reference or feature EIC, spectrum summation, or denoising node to set **File-level multiprocessing** to Off, Automatic, or a worker limit. Settings are saved per node. The default is serial, with native C/Cython kernels when available. Expand **CPU and memory** to monitor the job or click **Stop** to end extraction and its workers.
+- **Eligible MS frames → More settings** controls automatic centroid reconstruction. Each acquired centroid scan is converted to a sampled profile after optional lock mass correction. Summation, reference EICs and feature EICs share this reconstruction. Original profile scans keep their acquired samples and can reuse an accompanying peak table. Choose Gaussian, Lorentzian or pseudo-Voigt peaks and match the resolving power model to your instrument. The run log reports scan counts by type. If a task fails, you can copy the full traceback or download the task log.
 - Combine several reference ions by union or intersection. Reference-ion matching uses the specified ppm tolerance. A confirming reference peak must pass both the baseline ratio and the reference SNR threshold. The reference threshold follows the feature SNR threshold unless set separately. The reference noise floor is used for zero baselines and unavailable reference noise estimates. Review low-confidence candidates in the EIC and manage their inclusion using the `cell_keep_reference_snr` label.
 - For per-frame internal calibration, enable **lock mass correction** on the **Eligible MS frames** node and enter the theoretical m/z of stable background ions. The default search half-width is 20 ppm. Common locks apply to every scan polarity, and positive/negative lists apply to their corresponding MS1 scans. The median of agreeing lock shifts corrects both spectrum summing and frame alignment. Frames with insufficient or conflicting locks retain their acquired mass axis. The preview page shows per-file coverage, hit rates and drift, saved in `uns["lockmass"]`.
 - Preserve `source_file` and the original zero-based `frame_id` for each cell. MS1 supplies the cell-by-feature matrix by default. Clear **Exclude MS2 scans** to include MS2 in spectrum summing and cell extraction. The resulting `obs["ms_level"]` records the original scan level.
@@ -148,6 +161,10 @@ Untargeted differential analysis provides statistical tests, BH-FDR correction, 
 The volcano plot uses continuous log2-FC colour and **−log10(FDR)** for both vertical position and point size. Choose a `var` field for labels, set label font size and count, or click points to toggle labels. Matplotlib export uses the current annotations and connects each label to its feature point.
 
 Additional analyses include hierarchical heatmaps, WGCNA, regression with confidence intervals and permutation p-values, and supervised classification with LDA, PLS-DA, logistic regression, and random forests. Model evaluation includes cross-validation, R²/Q², ROC and precision–recall curves, calibration, and SHAP visualization. Optional SMOTE is fitted inside the training/CV pipeline.
+
+Open **Statistics and supervised learning → Metabolite enrichment**. Enter a local path or upload an `.obo` or `.obo.gz` file. For lipids, you can select [`lib/LION.obo`](lib/LION.obo). Choose an annotation source and preview the mappings. Select an `obs` column and the groups to compare. For two groups, the first is A and the second is B. You can test increases and decreases in A relative to B separately. For three or more groups, one-way ANOVA or Kruskal–Wallis tests provide a single set of significant features or a ranking by F, H or −log10(P).
+
+Hypergeometric ORA, signed KS and GSEA all support optional [S2IsoMEr](https://doi.org/10.1093/bioadv/vbaf100) candidate sampling. Combined q uses Fisher’s method across dependent draws. Review the fraction of significant draws alongside it. Click a bubble or bar to inspect matching compounds. Choose **Save to current data** and save the H5AD file to retain the report in `uns["metabolite_enrichment"]`.
 
 Open **Statistics and supervised learning → WGCNA** to build a weighted network from the active layer and selected cells and features. Use cells or mean intensities grouped by an `obs` sample identifier, such as a file or donor. Inspect the soft-threshold diagnostics, dynamic tree cut and module tracks, topological overlap (TOM), eigengene and trait heatmaps, and hub feature networks. The feature table records module membership (`var["wgcna_module"]`), eigengene correlation (`var["wgcna_kME"]`), and within-module connectivity (`var["wgcna_kWithin"]`). Diagnostics, TOM and sample-level eigengenes are saved in `uns["wgcna"]`, with cell-level eigengenes also available in `obsm["X_wgcna"]` for cell-based networks.
 

@@ -124,7 +124,8 @@ page_discovery()
     next(widget for widget in app.button if widget.label == "信任并导入插件").click().run()
     assert not app.exception
     assert any(tab.label == "Demo plugin tab" for tab in app.tabs)
-    assert any(expander.label == "Demo nested panel" for expander in app.expander)
+    assert not app.expander
+    assert any(h.value == "Demo nested panel" for h in app.subheader)
     next(widget for widget in app.selectbox if widget.label == "降维方法").set_value("demo_projection").run()
     next(widget for widget in app.button if widget.label == "运行降维").click().run()
     assert "X_demo_projection" in app.session_state.data.obsm

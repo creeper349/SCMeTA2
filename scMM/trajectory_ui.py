@@ -117,7 +117,9 @@ def render_trajectory_inference(st, data, terminal):
     if c.button("清除手动趋势线", key="branch_anchor_clear", disabled=not anchors):
         updated = []
     if updated is not None:
-        data.uns.setdefault("trajectory_manual_paths", {})[representation] = data.obs_names[updated].to_numpy(dtype=str)
+        from scMM.edit_history import edit
+        with edit(st, data, "手动趋势线", uns=[("trajectory_manual_paths", representation)]):
+            data.uns.setdefault("trajectory_manual_paths", {})[representation] = data.obs_names[updated].to_numpy(dtype=str)
         st.session_state[f"{state_key}_revision"] = version + 1
         st.rerun()
     _plotly_with_export(st, figure, "trajectory_inference", render=False)

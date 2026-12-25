@@ -5,6 +5,11 @@ import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../scMM/components/annotation_table/index.html', import.meta.url), 'utf8');
 class Element {
+  dataset={};
+  classList={add(){}};
+  querySelectorAll(){return [];}
+  closest(selector){return selector.startsWith('[data-grid-row]') ? this : null;}
+  focus(){}
   constructor() { this.style={};this.children=[];this.scrollTop=0;this.scrollLeft=0;this.clientHeight=520;this.listeners={}; }
   appendChild(child) { this.children.push(child); }
   replaceChildren() { this.children=[]; }
@@ -14,18 +19,23 @@ class Element {
 const elements=Object.fromEntries(['viewport','space','cells','status'].map(name=>[name,new Element()]));
 const listeners={}, messages=[];
 const context=vm.createContext({
-  document:{getElementById:name=>elements[name],createElement:()=>new Element(),querySelector:()=>null},
+  document:{getElementById:name=>elements[name],createElement:()=>new Element(),querySelector:()=>null,addEventListener(){}},
+  navigator:{},
   window:{addEventListener:(name,callback)=>listeners[name]=callback},
   parent:{postMessage:message=>messages.push(message)},
   setTimeout:fn=>{fn();return 1},clearTimeout:()=>{},
 });
+vm.runInContext(fs.readFileSync(new URL('../scMM/components/grid/grid.js', import.meta.url), 'utf8'),context);
+context.ScmmGrid=context.window.ScmmGrid;
+const sample=[['ion\tA','x"y','a\nb'],['','','C10']];
+assert.equal(JSON.stringify(context.ScmmGrid.parse(context.ScmmGrid.tsv(sample)+'\r\n')),JSON.stringify(sample));
 vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],context);
 const columns=[{key:'feature_id',label:'ID',width:135},{key:'accepted',label:'Accept',width:85},
  {key:'name',label:'Name',width:230,editable:true},{key:'mirror',label:'Mirror',width:125}];
 function render(row) {
  const records=Array.from({length:100},(_,i)=>({annotation_id:'a'+(row+i),feature_id:'f'+(row+i),
   name:'Example',accepted:false,is_isotope:false,has_msms:true,reference_msms_available:true,library_id:'ref',match_level:'MS1'}));
- listeners.message({data:{type:'streamlit:render',args:{dataset:'test',total:100000,row,columns,records}}});
+ listeners.message({data:{type:'streamlit:render',args:{dataset:'test',total:100000,row,columns,records,labels:{}}}});
 }
 render(0);
 assert(elements.cells.children.length<100,'Only visible rows should create DOM cells');
@@ -42,6 +52,10 @@ assert.equal(messages.at(-1).value.column,'name');
 assert.equal(messages.at(-1).value.value,'Edited');
 elements.cells.children[3].children[0].onclick();
 assert.equal(messages.at(-1).value.action,'mirror');
+function selectCell(target,shiftKey=false){
+ elements.viewport.listeners.pointerdown({target,button:0,shiftKey,preventDefault(){}});
+}
+selectCell(elements.cells.children[0]);
 elements.viewport.scrollTop=200*34;
 elements.viewport.listeners.scroll();
 assert.equal(messages.at(-1).value.action,'viewport');
@@ -49,4 +63,8 @@ assert.equal(messages.at(-1).value.row,200);
 render(200);
 assert.equal(elements.cells.children[0].textContent,'f200');
 assert(elements.cells.children.length<100);
-console.log('Virtual annotation table: bounded DOM, row requests, edits, acceptance and mirror events passed.');
+selectCell(elements.cells.children[2],true);
+elements.viewport.listeners.keydown({target:elements.viewport,key:'c',ctrlKey:true,preventDefault(){}});
+assert.equal(messages.at(-1).value.action,'copy');
+assert.deepEqual({...messages.at(-1).value.area},{top:1,bottom:201,left:0,right:2});
+console.log('Virtual annotation table: row requests, edits, mirror, TSV and cross-chunk selection passed.');

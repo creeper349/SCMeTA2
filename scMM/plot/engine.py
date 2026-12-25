@@ -4,11 +4,8 @@ from pathlib import Path
 import json
 
 import anndata as ad
-import matplotlib.pyplot as plt
-import networkx as nx
 import numpy as np
 import pandas as pd
-import umap
 from scipy import stats
 from scipy.spatial import cKDTree
 from scipy.sparse import csr_matrix
@@ -17,6 +14,18 @@ from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans
 from sklearn.decomposition import PCA
 from sklearn.manifold import Isomap, LocallyLinearEmbedding, SpectralEmbedding, TSNE
 from sklearn.preprocessing import StandardScaler
+
+
+def __getattr__(name):
+    """Keep the original module aliases available without loading unused plotting backends."""
+    from importlib import import_module
+
+    backend = {"umap": "umap", "nx": "networkx", "plt": "matplotlib.pyplot"}.get(name)
+    if backend is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = import_module(backend)
+    globals()[name] = module
+    return module
 
 
 def _bh_fdr(p_values):
@@ -50,12 +59,13 @@ class PlotEngine:
     def from_adata(cls, adata, fig_path_dir=".", *, copy=True):
         return cls(adata, fig_path_dir=fig_path_dir, copy=copy)
 
-    def _get_X(self):
-        X = self.adata.X
+    def _get_X(self, columns=None):
+        if columns is None:
+            columns = self._feature_index_array()
+        X = self.adata.X[np.ix_(self._cell_index(), columns)]
         if hasattr(X, "toarray"):
             X = X.toarray()
-        X = np.asarray(X, dtype=float)
-        return X[np.ix_(self._cell_index(), self._feature_index_array())]
+        return np.asarray(X, dtype=float)
 
     def _cell_mask(self):
         if hasattr(self.adata, "cell_keep_mask"):
@@ -80,7 +90,7 @@ class PlotEngine:
         return np.flatnonzero(self._feature_mask())
 
     def _get_rep(self, key):
-        return np.asarray(self.adata.obsm[key], dtype=float)[self._cell_mask()]
+        return np.asarray(self.adata.obsm[key][self._cell_mask()], dtype=float)
 
     def _store_embedding(self, key, values):
         from ..analysis.linear import clear_linear_result
@@ -152,6 +162,8 @@ class PlotEngine:
                 else:
                     raise KeyError(f"{use_rep!r} not found in adata.obsm")
             X = self._get_rep(use_rep)
+        import umap
+
         model = umap.UMAP(
             n_components=n_components,
             n_neighbors=min(n_neighbors, max(2, len(X) - 1)),
@@ -627,6 +639,8 @@ class PlotEngine:
             selected = np.arange(X.shape[1])
         frame = pd.DataFrame(X[:, selected], columns=feature_names[selected])
         corr = frame.corr(method=method)
+        import networkx as nx
+
         graph = nx.Graph()
         for name in corr.columns:
             graph.add_node(name)
@@ -649,13 +663,12 @@ class PlotEngine:
     ):
         idx_a = self._feature_index(feature_a)
         idx_b = self._feature_index(feature_b)
-        X = self._get_X()
         active_features = self._feature_index_array()
         if idx_a not in active_features or idx_b not in active_features:
             raise ValueError("selected scatter features are disabled by active filters")
-        local_a = int(np.flatnonzero(active_features == idx_a)[0])
-        local_b = int(np.flatnonzero(active_features == idx_b)[0])
-        x, y = X[:, local_a], X[:, local_b]
+        x, y = self._get_X([idx_a, idx_b]).T
+        import matplotlib.pyplot as plt
+
         fig, ax = plt.subplots(figsize=(5, 5))
         color = (
             self.adata.obs.iloc[self._cell_index()][color_key]

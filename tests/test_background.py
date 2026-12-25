@@ -88,6 +88,21 @@ def test_background_error_is_collected_after_page_change():
     assert state.background_job is None
 
 
+def test_error_report_includes_current_job_only_and_original_traceback():
+    from unittest.mock import Mock
+    from scMM.webapp import Terminal as UITerminal
+
+    state = State(tasks=[], logs=["previous job"])
+    terminal = UITerminal(SimpleNamespace(session_state=state), Mock(), Mock(), Mock())
+    terminal.start("extraction")
+    terminal.update(.1, "[workflow:frames] frames · lockmass=off · pyOpenMS 3.6.0")
+    terminal.fail(TypeError("Polarity"), "Traceback\n  File test.py, line 1\nTypeError: Polarity")
+    assert "previous job" not in state.last_error_report
+    assert "lockmass=off" in state.last_error_report
+    assert "File test.py, line 1" in state.last_error_report
+    assert "Traceback" not in state.logs[-1]
+
+
 def test_rerun_during_completion_retries_without_losing_result():
     class PageSwitch(BaseException):
         pass

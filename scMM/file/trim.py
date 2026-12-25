@@ -52,15 +52,19 @@ def selected_frames(experiment, *, ms_level=1, include_ms2=False, rt_range=None,
     for name, bounds in [("保留时间", rt_range), ("帧序号", frame_range)]:
         if bounds is not None and (bounds[0] < 0 or bounds[1] < bounds[0]):
             raise ValueError(f"{name}范围应满足 0 ≤ 下限 ≤ 上限。")
-    frames = enumerate(experiment) if not hasattr(experiment, "getSpectrum") else None
-    if hasattr(experiment, "getSpectrum"):
+    if hasattr(experiment, "getSpectrum") or hasattr(experiment, "iter_spectra"):
         indices = range(experiment.getNrSpectra())
         if frame_range is not None:
             start, stop = frame_range
             indices = indices[ceil(start):floor(stop) + 1]
         if frame_ids is not None:
             indices = sorted(frame for frame in frame_ids if frame in indices)
+        if hasattr(experiment, "iter_spectra"):
+            yield from experiment.iter_spectra(indices, ms_level, include_ms2, rt_range)
+            return
         frames = ((int(frame), experiment.getSpectrum(int(frame))) for frame in indices)
+    else:
+        frames = enumerate(experiment)
     for frame_id, spectrum in frames:
         if frame_ids is not None and frame_id not in frame_ids:
             continue

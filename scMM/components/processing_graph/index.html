@@ -6,7 +6,8 @@
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--text, #172337); font: 13px system-ui, sans-serif; }
 #toolbar { display: flex; justify-content: flex-end; gap: 8px; padding: 2px 0 7px; }
-button { font: inherit; color: inherit; background: var(--card); padding: 5px 10px;
+#export-status { align-self: center; margin-inline-end: auto; }
+button, select { font: inherit; color: inherit; background: var(--card); padding: 5px 10px;
   border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
 button:hover { background: var(--header); }
 #board { display: block; width: 100%; height: 318px; touch-action: none;
@@ -26,10 +27,16 @@ button:hover { background: var(--header); }
 </style>
 </head>
 <body>
-<div id="toolbar"><button id="fit" type="button"></button><button id="save" type="button"></button></div>
+<div id="toolbar">
+  <span id="export-status" aria-live="polite"></span>
+  <button id="fit" type="button"></button>
+  <select id="direction"><option value="RIGHT"></option><option value="DOWN"></option></select>
+  <button id="save" type="button"></button>
+</div>
 <svg id="board" role="group" font-family="system-ui, Microsoft YaHei, sans-serif"></svg>
 <div id="hint" aria-live="polite"></div>
 <script src="d3.v7.min.js"></script>
+<script src="workflow-export.js"></script>
 <script>
 (() => {
   const board = d3.select('#board'), scene = board.append('g');
@@ -38,6 +45,7 @@ button:hover { background: var(--header); }
     .attr('stroke-width', 2).attr('stroke-dasharray', '5 4').attr('display', 'none');
   const width = 158, portHeight = 24;
   let data, palette, rect, pending, revision, layout, title, selected;
+  let exporting = false, exportEngine;
   let positions = new Map(), anchors = new Map();
   const zoom = d3.zoom().scaleExtent([0.1, 4]).filter(event =>
     event.type === 'wheel' || (!event.button && !event.target.closest('.node'))
@@ -54,12 +62,13 @@ button:hover { background: var(--header); }
     }});
   }
 
-  function portList(node, type) {
+  function portList(node, type, forExport = false) {
     if (node.kind !== 'target_merge' && node.kind !== 'merge_mz') return Object.entries(type.inputs);
     const first = node.kind === 'merge_mz' ? 'mz' : 'mz_1';
     const connected = data.connections.filter(wire => wire.target === node.id);
     const numbers = new Set(connected.map(wire => wire.port === 'mz' ? 1 : Number(wire.port.slice(3))));
-    const visible = Math.max(data.readOnly && first === 'mz' ? 1 : 2, numbers.size + (data.readOnly ? 0 : 1));
+    const readOnly = data.readOnly || forExport;
+    const visible = Math.max(readOnly && first === 'mz' ? 1 : 2, numbers.size + (readOnly ? 0 : 1));
     for (let i = 1; numbers.size < visible; i++) numbers.add(i);
     return [...numbers].sort((a, b) => a - b).map(i => [
       i === 1 ? first : 'mz_' + i, {type: 'mz', label: data.labels.targetMz + (node.kind === 'target_merge'
@@ -74,6 +83,12 @@ button:hover { background: var(--header); }
       label += ' · ' + node.parameters.reference_mz;
     if (node.kind === 'target_merge' || node.kind === 'cell_logic')
       label += ' · ' + (node.parameters?.mass_expression ? data.labels.massExpression : node.parameters?.logic_operation || 'OR');
+    const workers = node.parameters?.file_workers;
+    if (workers === 0 || workers > 1)
+      label += ' · ' + (workers === 0 ? data.labels.parallelAuto : data.labels.parallelLimit.replace('{0}', workers));
+    const threads = node.parameters?.compute_threads;
+    if (threads === 0 || threads > 1)
+      label += ' · ' + (threads === 0 ? data.labels.threadAuto : data.labels.threadLimit.replace('{0}', threads));
     return label;
   }
 
@@ -278,30 +293,53 @@ button:hover { background: var(--header); }
     rect = graphBounds();
   }
 
-  function exportSvg() {
-    if (!data?.nodes.length) return;
-    const clone = scene.node().cloneNode(true);
-    clone.removeAttribute('transform');
-    clone.querySelectorAll('.progress, path[stroke-dasharray]').forEach(item => item.remove());
-    clone.querySelectorAll('.border').forEach(item => item.setAttribute('stroke', palette.border));
-    const bbox = graphBounds(), padding = 12;
-    const svg = d3.create('svg:svg').attr('xmlns', 'http://www.w3.org/2000/svg')
-      .attr('font-family', board.attr('font-family'))
-      .attr('viewBox', [bbox.x - padding, bbox.y - padding, bbox.width + 2 * padding, bbox.height + 2 * padding].join(' '))
-      .attr('width', Math.ceil(bbox.width + 2 * padding)).attr('height', Math.ceil(bbox.height + 2 * padding));
-    svg.append('title').text(data.title);
-    svg.append('rect').attr('x', bbox.x - padding).attr('y', bbox.y - padding)
-      .attr('width', bbox.width + 2 * padding).attr('height', bbox.height + 2 * padding).attr('fill', palette.canvas);
-    svg.node().append(clone);
-    const xml = new XMLSerializer().serializeToString(svg.node());
-    const url = URL.createObjectURL(new Blob([xml], {type: 'image/svg+xml;charset=utf-8'}));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = (data.title || 'SCMeTA2 workflow').replace(/[<>:"/\\|?*]/g, '_').trim() + '.svg';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  function exportButton() {
+    d3.select('#save').text(exporting ? data.labels.exporting : data.labels.export)
+      .property('disabled', exporting || !data.nodes.length);
+  }
+
+  async function exportSvg() {
+    if (exporting || !data?.nodes.length) return;
+    const {connections, title: workflowTitle} = data;
+    const direction = d3.select('#direction').property('value');
+    const nodes = data.nodes.map(node => {
+      const type = data.types[node.kind];
+      return {id: node.id, label: nodeLabel(node, type),
+        inputs: portList(node, type, true).map(([name, port]) => [name, port.label]),
+        output: type.output === 'result' ? null : type.outputLabel};
+    });
+    const font = board.attr('font-family');
+    const context = document.createElement('canvas').getContext('2d');
+    const measure = (text, heading) => {
+      context.font = `${heading ? '650 13px' : '11px'} ${font}`;
+      return context.measureText(text).width;
+    };
+    exporting = true;
+    exportButton();
+    d3.select('#export-status').text('');
+    try {
+      exportEngine ??= import('./elk-0.12.2.bundled.js').then(() => new window.ELK()).catch(error => {
+        exportEngine = null;
+        throw error;
+      });
+      const arranged = await window.SCMMWorkflowExport.arrange(await exportEngine, nodes, connections, measure, direction);
+      const svg = window.SCMMWorkflowExport.draw(d3.create('svg:svg'), arranged, workflowTitle, font);
+      const xml = new XMLSerializer().serializeToString(svg.node());
+      const url = URL.createObjectURL(new Blob([xml], {type: 'image/svg+xml;charset=utf-8'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = ((workflowTitle || '').replace(/[<>:"/\\|?*]/g, '_').trim() || 'SCMeTA workflow') + '.svg';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      console.error(error);
+      d3.select('#export-status').text(data.labels.exportFailed);
+    } finally {
+      exporting = false;
+      exportButton();
+    }
   }
 
   document.addEventListener('pointermove', event => {
@@ -344,7 +382,10 @@ button:hover { background: var(--header); }
     Object.entries(palette).forEach(([name, value]) => document.documentElement.style.setProperty('--' + name, value));
     board.attr('aria-label', data.title).classed('interactive', !data.readOnly).style('height', (height - 64) + 'px');
     d3.select('#fit').text(data.labels.fit);
-    d3.select('#save').text(data.labels.export).property('disabled', !data.nodes.length);
+    d3.select('#direction').attr('aria-label', data.labels.direction).attr('title', data.labels.direction);
+    d3.select('#direction option[value="RIGHT"]').text(data.labels.right);
+    d3.select('#direction option[value="DOWN"]').text(data.labels.down);
+    exportButton();
     render();
     if (title !== data.title) {
       fit();

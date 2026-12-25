@@ -6,6 +6,7 @@ __pycache__/
 
 # C extensions
 *.so
+*.pyd
 
 # Distribution / packaging
 .Python
@@ -16,6 +17,10 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/lib/
+/lib/*
+!/lib/LION.obo
+!/lib/LION*.md
 lib64/
 parts/
 sdist/

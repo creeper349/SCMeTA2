@@ -1,0 +1,158 @@
+/* Keep numeric fields, Chinese labels and English names on the same baseline. */
+:root {
+    --scmm-font: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+    --scmm-line: color-mix(in srgb, currentColor 14%, transparent);
+}
+section[data-testid="stMain"] .block-container {
+    container: workbench / inline-size;
+    padding: 3.75rem clamp(1rem, 3vw, 3rem) 2rem;
+}
+:is([data-testid="stMain"], [data-testid="stSidebar"], [role="dialog"]) {
+    & [data-testid="stVerticalBlock"] { gap: .55rem; }
+    & :is([data-testid="stMarkdownContainer"] p, [data-testid="stWidgetLabel"],
+         [data-baseweb="select"], input, textarea) {
+        font-family: var(--scmm-font);
+    }
+    /* Streamlit normally compensates for a 1rem gap with a negative heading margin. */
+    & [data-testid="stMarkdownContainer"]:has(> :is(h1,h2,h3,h4,h5,[data-testid="stHeadingWithActionElements"])) {
+        margin-bottom: 0;
+    }
+    & [data-testid="stMarkdownContainer"] :is(h1, h2, h3, h4, h5) {
+        padding: 0;
+        margin: 0;
+        font: 600 1rem/1.45 var(--scmm-font);
+        letter-spacing: normal;
+        overflow-wrap: anywhere;
+        text-wrap: pretty;
+    }
+    & [data-testid="stMarkdownContainer"] h1 { font-size: 1.6rem; }
+    & [data-testid="stMarkdownContainer"] h2 { font-size: 1.45rem; }
+    & [data-testid="stMarkdownContainer"] h3 { font-size: 1.09rem; margin-top: .25rem; }
+    & [data-testid="stMarkdownContainer"] h5 { font-size: .94rem; }
+    & [data-testid="stWidgetLabel"] { margin-bottom: .12rem; min-height: 1.38rem; }
+    & :is([data-testid="stWidgetLabel"], [data-testid="stCaptionContainer"], button) p {
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+    }
+    & [data-testid="stCaptionContainer"] p { font-size: .83rem; }
+    & :is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stPopover"],
+          [data-testid="stWidgetLabel"], [data-testid="stSidebarNavLink"]) [data-testid="stMarkdownContainer"],
+    & :is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stPopover"],
+          [data-testid="stWidgetLabel"], [data-testid="stSidebarNavLink"]) p {
+        white-space: normal;
+        text-wrap: pretty;
+    }
+    & [data-testid="stSidebarNavLink"] { height: auto; min-height: 1.8rem; }
+    & [data-testid="stSidebarNavLink"] span[label] { padding-block: .2rem; line-height: 1.45; }
+    & [data-testid="stTabs"] [role="tablist"] { gap: 1.1rem; }
+    & [data-testid="stTabs"] [role="tab"] { height: 2.3rem; }
+    & [role="tab"][aria-selected="true"] p { font-weight: 600; }
+}
+@container workbench (max-width: 53rem) {
+    .st-key-enrichment_settings > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex-basis: 100%;
+    }
+}
+@container workbench (max-width: 45rem) {
+    .st-key-workflow_editor > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex-basis: 100%;
+    }
+}
+
+/* Keep SCMM's persistent close action and the native dialog title together. */
+[role="dialog"]:has(.st-key-scmm_dialog_close) {
+    --inset: clamp(1rem, 2vw, 1.5rem);
+    position: relative;
+    & > [slot="title"] {
+        margin: 0;
+        padding: .92rem 9rem .92rem var(--inset);
+        border-bottom: 1px solid var(--scmm-line);
+        overflow-wrap: anywhere;
+    }
+    & > [slot="title"], & > [slot="title"] p {
+        font: 600 1.19rem/1.45 var(--scmm-font);
+    }
+    & > [slot="title"] + div {
+        padding: 1rem var(--inset) 1.25rem;
+        max-height: max(11rem, calc(100dvh - 10rem));
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    & .st-key-scmm_dialog_close {
+        position: absolute;
+        inset: .72rem var(--inset) auto auto;
+        z-index: 1;
+    }
+    & .st-key-scmm_dialog_close button {
+        min-height: 2.1rem;
+        padding: .2rem .65rem;
+    }
+    & [data-testid="stColumn"]:has(.st-key-scmm_figure_preview) {
+        align-self: flex-start;
+        position: sticky;
+        top: 0;
+        border-inline-start: 1px solid var(--scmm-line);
+        padding-inline-start: var(--inset);
+    }
+    & .st-key-scmm_figure_preview img {
+        max-height: max(8rem, calc(100dvh - 15.5rem));
+        object-fit: contain;
+    }
+}
+@media (max-width: 660px), (max-height: 460px) {
+    [role="dialog"]:has(.st-key-scmm_dialog_close) [data-testid="stColumn"]:has(.st-key-scmm_figure_preview) {
+        position: static;
+        padding-inline-start: 0;
+        border-inline-start: none;
+    }
+}
+
+/* Keep the stop control accessible even with the meters collapsed. */
+.scmm-meters {
+    display: grid;
+    grid-template-columns: 1fr 1.12fr;
+    gap: clamp(1.25rem, 4cqw, 3.5rem);
+    align-items: center;
+    font: .78rem/1.4 var(--scmm-font);
+    font-variant-numeric: tabular-nums;
+    pointer-events: auto;
+}
+.scmm-meter-line, .scmm-meter-key, .scmm-track {
+    display: flex;
+    align-items: center;
+}
+.scmm-meter-line { font-size: .84rem; gap: .75rem; }
+.scmm-meter-line b { font-weight: 600; }
+.scmm-meter-key { justify-content: space-between; gap: .3rem; flex-wrap: wrap; margin-top: .22rem; }
+.scmm-meter-key span { white-space: nowrap; }
+.scmm-meter-key b { margin-inline-start: .12rem; font-weight: 500; }
+.scmm-meter-key i {
+    display: inline-block;
+    width: .5rem;
+    height: .5rem;
+    margin-inline-end: .3rem;
+    border-radius: .13rem;
+}
+.scmm-track {
+    flex: 1;
+    height: .52rem;
+    border-radius: .25rem;
+    overflow: hidden;
+    background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.scmm-track span { height: 100%; }
+.scmm-app { background: #0c9d88; }
+.scmm-other { background: #698ac3; }
+.scmm-free { background: color-mix(in srgb, currentColor 14%, transparent); }
+@container workbench (min-width: 45rem) {
+    [data-testid="stLayoutWrapper"]:has(> .st-key-scmm_task_header) {
+        position: sticky;
+        top: 3.75rem;
+        z-index: 20;
+        background: var(--background-color, Canvas);
+    }
+    .st-key-scmm_task_header button { min-height: 2.75rem; }
+}
+@container workbench (max-width: 42rem) {
+    .scmm-meters { grid-template-columns: 1fr; gap: .65rem; }
+}

@@ -7,25 +7,28 @@ from scipy import sparse
 
 from .io import align_frame
 from .thermo_raw import open_thermo_centroids
+from ..processing_graph import OVERLAP_DEFAULTS
 
 
 def align_file_eic(path, experiment, targets, ppm, *, resolution, settings, **selection):
     """Apply the same extraction parameters to a workflow or a fresh preview."""
     reuse = settings["reuse_file_centroids"]
     native = reuse and settings["extraction_method"] == "centroid" and Path(path).suffix.lower() == ".raw"
-    with (open_thermo_centroids(path) if native else nullcontext()) as peaks:
+    cached = getattr(experiment, "centroid_peaks", None) if native else None
+    with (open_thermo_centroids(path) if native and cached is None else nullcontext(cached)) as peaks:
         return align_frame(
             experiment, targets, ppm, resolution_200=resolution,
             prominence_ratio=settings.get("prominence_ratio"), distance=settings.get("peak_distance", 3),
             extraction_method=settings["extraction_method"], window_reduction=settings["window_reduction"],
             gaussian_sigma_fraction=settings["gaussian_sigma_fraction"], centroid_match=settings["centroid_match"],
             centroid_intensity_mode=settings["centroid_intensity_mode"], reuse_file_centroids=reuse,
+            **{name: settings[name] for name in OVERLAP_DEFAULTS if name in settings},
             raw_centroid_peaks=peaks, **selection,
         )
 
 
 def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared_axis=False, tic=None,
-                       reference_trace=None):
+                       reference_trace=None, preview_features=None):
     rt = np.asarray(rt_seconds, dtype=float)
     valid = np.isfinite(rt) & (rt >= 0)
     if not valid.any():
@@ -43,10 +46,13 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
     refs = list(dict.fromkeys(detection["reference_indices"].tolist()))
     retained = detection["kept_columns"].to_numpy(dtype=bool)
     keep = np.ones_like(retained) if shared_axis else retained.copy()
+    if shared_axis and preview_features is not None:
+        keep = frame_data.columns.astype(str).isin(preview_features)
     if reference_trace is None:
         keep[refs] = True
     cols = np.flatnonzero(keep)
-    values = frame_data.to_numpy(copy=False)[np.ix_(rows, cols)]
+    matrix = frame_data.to_numpy(copy=False)
+    values = matrix[np.ix_(rows, cols)]
     ids = frame_data.columns[cols].astype(str).to_numpy(dtype=str)
     local_mz = np.asarray(frame_data.columns[cols], dtype=float)
     if not shared_axis:
@@ -57,7 +63,17 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
         values = np.column_stack((values, reference_trace.to_numpy(copy=False)[np.ix_(rows, refs)]))
         ids = np.concatenate((ids, np.full(len(refs), "")))
         local_mz = np.concatenate((local_mz, np.asarray(reference_trace.columns[refs], dtype=float)))
-    if np.count_nonzero(values) * (values.itemsize + 4) + (values.shape[1] + 1) * 4 < values.nbytes:
+    ncols = values.shape[1]
+    if shared_axis and len(cols) < matrix.shape[1]:
+        # Match the original storage decision on the full shared axis without copying it.
+        ncols += matrix.shape[1] - len(cols)
+        runs = np.split(rows, np.flatnonzero(np.diff(rows) != 1) + 1)
+        nnz = sum(np.count_nonzero(matrix[r[0]:r[-1] + 1]) for r in runs)
+        if reference_trace is not None:
+            nnz += np.count_nonzero(values[:, len(cols):])
+    else:
+        nnz = np.count_nonzero(values)
+    if nnz * (values.itemsize + 4) + (ncols + 1) * 4 < len(rows) * ncols * values.itemsize:
         values = sparse.csc_matrix(values)
     preview = dict(source_file=Path(source_file).name, source_path=str(Path(source_file).resolve()),
                    rt_seconds=rt[rows], frame_id=frame_data.index.to_numpy(dtype=np.int64)[rows],

@@ -83,7 +83,7 @@ def predictor_matrix(data, cells, positions, numeric_obs=(), categorical_obs=(),
     parts = []
     if len(positions):
         matrix = data.layers[layer] if layer else data.X
-        matrix = matrix[cells][:, positions]
+        matrix = matrix[np.ix_(cells, positions)]
         parts.append(np.asarray(matrix.toarray() if hasattr(matrix, "toarray") else matrix, dtype=float))
     for name in numeric_obs:
         values = pd.to_numeric(data.obs.loc[cells, name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
@@ -147,7 +147,7 @@ def load_model(content):
         raise ValueError("Unsupported model components: " + ", ".join(sorted(unknown - allowed)))
     bundle = loads(content, trusted=list(unknown))
     if not isinstance(bundle, dict) or bundle.get("format") != "scmm-classifier-1":
-        raise ValueError("Select an SCMeTA2 fitted classifier.")
+        raise ValueError("Select an SCMeTA fitted classifier.")
     return bundle
 
 

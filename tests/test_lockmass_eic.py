@@ -73,6 +73,8 @@ def test_lock_consensus_conflicts_missing_ambiguous_and_polarity():
         exp.addSpectrum(spectrum(masses, [100] * len(masses), exp.size(), ppm=errors, polarity=polarity, centroid=True))
     config = LockMassConfig(positive_mz="100, 120，160", negative_mz=(180, 190), min_hits=2)
     record = fit_lockmass(exp, config, "x.raw", {}, 35000)
+    assert record["polarity"].dtype == np.uint8
+    assert record["polarity"].tolist() == [1, 1, 1, 2, 1, 0]
     assert record["status"].tolist() == ["calibrated", "conflict", "insufficient", "calibrated", "insufficient", "insufficient"]
     np.testing.assert_allclose(record["shift_ppm"][[0, 3]], [8.25, -6])
     assert np.isnan(record["error_ppm"][4, 0])
@@ -123,6 +125,7 @@ def test_offline_first_file_eic_roundtrip_and_mapping(tmp_path, strategy):
     assert eic_trace(p, cols)[p["cell_apex"]].tolist() == [225.]
     assert len(restored.uns["lockmass"]["files"]) == (1 if strategy == "single" else 2)
     locks = restored.uns["lockmass"]["files"]["0"]
+    assert np.all(locks["polarity"] == 1)
     np.testing.assert_allclose(locks["shift_ppm"], 8., atol=.01)
     assert locks["frame_id"].tolist() == list(range(2, 62, 2))
     if strategy in {"independent", "shared", "uploaded"}:

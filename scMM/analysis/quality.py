@@ -1,31 +1,50 @@
 from pathlib import Path
 import os
 
-import matplotlib
-if os.environ.get("SCMM_GUI_ACTIVE") != "1":
-    matplotlib.use("Agg")
 import numpy as np
 import pandas as pd
-from matplotlib.backends.backend_pdf import PdfPages
-from matplotlib.figure import Figure
 
 
-def quality_metrics(data):
-    """Return per-cell and per-file quality-control tables."""
-    if hasattr(data, "ensure_cell_quality_metrics"):
+def matrix_metrics(matrix, *, totals=True, counts=True):
+    """Compute missing QC vectors without densifying the entire sparse matrix."""
+    block = 256 if hasattr(matrix, "toarray") else max(1, matrix.shape[0])
+    total, detected = [], []
+    for start in range(0, max(1, matrix.shape[0]), block):
+        part = matrix[start:start + block]
+        values = part.toarray() if hasattr(part, "toarray") else np.asarray(part)
+        if totals:
+            total.append(np.nansum(values, axis=1))
+        if counts:
+            detected.append(np.count_nonzero(values > 0, axis=1))
+    return (np.concatenate(total) if totals else None,
+            np.concatenate(detected) if counts else None)
+
+
+def cell_quality_metrics(data):
+    """Reuse raw QC measurements and refresh the current selection."""
+    required = {"raw_total_intensity", "detected_features"}
+    if not required.issubset(data.obs.columns) and hasattr(data, "ensure_cell_quality_metrics"):
         data.ensure_cell_quality_metrics()
-    X = data.X.toarray() if hasattr(data.X, "toarray") else np.asarray(data.X)
     cell = data.obs.copy()
-    cell["total_intensity"] = cell.get(
-        "raw_total_intensity", pd.Series(np.nansum(X, axis=1), index=cell.index)
-    )
-    if "detected_features" not in cell:
-        cell["detected_features"] = np.count_nonzero(X > 0, axis=1)
+    if "raw_total_intensity" in cell:
+        cell["total_intensity"] = cell["raw_total_intensity"]
+    if not required.issubset(cell.columns):
+        total, detected = matrix_metrics(data.X, totals="raw_total_intensity" not in cell,
+                                         counts="detected_features" not in cell)
+        if total is not None:
+            cell["total_intensity"] = total
+        if detected is not None:
+            cell["detected_features"] = detected
     if hasattr(data, "cell_keep_mask"):
         cell["cell_active"] = data.cell_keep_mask().astype(np.uint8)
     if "source_file" not in cell:
         cell["source_file"] = "unknown"
+    return cell
 
+
+def quality_metrics(data):
+    """Return per-cell and per-file quality-control tables."""
+    cell = cell_quality_metrics(data)
     numeric = [
         "total_intensity",
         "detected_features",
@@ -40,9 +59,14 @@ def quality_metrics(data):
 
 def render_quality_report(data, output_file):
     """Create a compact PDF report of core CyESI quality distributions."""
+    import matplotlib
+    if os.environ.get("SCMM_GUI_ACTIVE") != "1":
+        matplotlib.use("Agg")
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.figure import Figure
     from scMM.plot.ticks import tidy_numeric_ticks
-    metrics = quality_metrics(data)
-    cell = metrics["cell"]
+
+    cell = cell_quality_metrics(data)
     target = Path(output_file)
     target.parent.mkdir(parents=True, exist_ok=True)
     reference_columns = [

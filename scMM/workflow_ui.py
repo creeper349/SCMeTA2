@@ -6,24 +6,74 @@ from pathlib import Path
 from uuid import uuid4
 
 from .i18n import tr
+from .overlap_settings import FIT_DEFAULTS, FIT_LIMITS, validate_fit_settings
+from .ui_layout import section
 from .processing_graph import (
-    DEFAULT_WORKFLOW_TEMPLATE, NODE_TYPES, PORT_LABELS, WORKFLOW_TEMPLATES, apply_parameters, config_json, execution_order,
+    CENTROID_PROFILE_DEFAULTS, DEFAULT_WORKFLOW_TEMPLATE, NODE_TYPES, PORT_LABELS, WORKFLOW_TEMPLATES,
+    apply_parameters, config_json, execution_order,
     format_mass_expression, mass_port_label, parameters_file, parse_mass_expression, read_workflow,
     reference_height_settings, reference_sources, resolve_node_settings, workflow_template,
 )
 
 
+FIT_GROUPS = {
+    "峰形": {
+        "overlap_peak_shape": "拟合峰形",
+        "overlap_width_factor": "峰宽倍数（0 自动）",
+        "overlap_shape_threshold": "经验峰形启用阈值",
+        "overlap_shape_smoothing": "峰形平滑 σ（点）",
+    },
+    "标定": {
+        "overlap_calibration_frames": "标定帧数",
+        "overlap_peaks_per_frame": "每帧候选峰上限",
+        "overlap_width_min": "峰宽比下限",
+        "overlap_width_max": "峰宽比上限",
+        "overlap_min_calibration_peaks": "最少标定峰数",
+    },
+    "筛选": {
+        "overlap_calibration_exclusion": "最小峰距（FWHM）",
+        "overlap_calibration_window": "单侧取样（FWHM）",
+        "overlap_edge_fraction": "边缘高度上限",
+        "overlap_fit_fraction": "拟合高度下限",
+        "overlap_min_fit_points": "最少拟合点数",
+        "overlap_log_residual": "对数残差上限",
+    },
+    "拟合": {
+        "overlap_fit_window_fwhm": "单侧扩展（FWHM）",
+        "overlap_center_offset_ppm": "峰位偏移（ppm）",
+        "overlap_baseline": "局部基线",
+        "overlap_condition_limit": "条件数上限",
+        "overlap_min_response": "最低峰顶覆盖率",
+    },
+    "诊断": {
+        "overlap_audit_ppm": "峰位扰动（±ppm）",
+        "overlap_audit_width_percent": "峰宽扰动（±%）",
+        "overlap_area_percentile": "背景百分位（%）",
+    },
+}
+FIT_OPTIONS = {
+    **FIT_LIMITS,
+    "overlap_peak_shape": {"auto": "自动", "gaussian": "高斯峰", "empirical": "经验峰形"},
+    "overlap_baseline": {"none": "零基线", "constant": "常量", "linear": "线性"},
+}
+FIT_STEPS = {
+    "overlap_shape_threshold": .001, "overlap_log_residual": .001,
+    "overlap_calibration_exclusion": .1, "overlap_calibration_window": .1, "overlap_shape_smoothing": .1,
+    "overlap_fit_window_fwhm": .1, "overlap_center_offset_ppm": .1, "overlap_condition_limit": 1.,
+    "overlap_audit_ppm": .1, "overlap_audit_width_percent": .1, "overlap_area_percentile": 1.,
+}
 FIELDS = {
     "reference_mz": ("参考离子 m/z", "reference_mz", "734.5929"),
     "reference_mode": ("多个参考离子的细胞判定", "reference_mode", "union", {
         "union": "只要检出一个就判定为细胞", "intersection": "多个均检出"}),
     "feature_merge_ppm": ("文件间合并 ppm", "merge_ppm", 10., (.01, 1000.)),
+    "merge_file_candidates": ("逐文件提峰后合并候选 m/z 清单", "merge_file_candidates", False),
     "target_merge_ppm": ("目标 m/z 合并容差（ppm）", "target_merge_ppm", 10., (0., 1000.)),
     "logic_operation": ("逻辑运算", "logic_operation", "OR", {"OR": "OR（并集）", "AND": "AND（交集）"}),
     "mz_min": ("处理 m/z 下限", "mz_min", 100., (.000001, 100000.)),
     "mz_max": ("处理 m/z 上限", "mz_max", 1000., (.000001, 100000.)),
     "ppm_tol": ("特征匹配 ppm", "ppm", 10., (.01, 1000.)),
-    "resolution": ("分辨率 @ m/z 200", "resolution", 35000., (100., 2_000_000.)),
+    "resolution": ("仪器分辨率", "resolution", 35000., (100., 2_000_000.)),
     "resample_points_per_fwhm": ("每 FWHM 重采样点", "resample_points", 5., (1., 50.)),
     "ms_peak_snr_threshold": ("总谱峰 SNR", "spectrum_snr", 10., (0., 1000.)),
     "prominence_ratio": ("峰 prominence ratio（0=自动）", "prominence", 0., (0., 1.)),
@@ -33,6 +83,9 @@ FIELDS = {
     "max_zero_fraction": ("特征最大零比例", "max_zero", .9, (0., 1.)),
     "baseline_window": ("基线滑窗", "baseline_window", 51, (3, 10001)),
     "noise_window": ("噪声滑窗", "noise_window", 51, (3, 10001)),
+    "compute_threads": ("计算线程", "compute_threads", 1, (0, 2**53 - 1)),
+    "denoise_execution": ("降噪执行方式", "denoise_execution", "auto", {
+        "auto": "自动", "inline": "优先在 EIC 进程中降噪", "separate": "独立降噪进程"}),
     "feature_block_size": ("Feature block size", "block_size", 256, (1, 100000)),
     "reference_snr_threshold": ("参考离子最低 SNR", "reference_snr", None, (0., 1000.)),
     "reference_noise_floor": ("参考离子最小噪声", "reference_noise_floor", 1., (.000001, 1e12)),
@@ -46,18 +99,38 @@ FIELDS = {
     "gaussian_sigma_fraction": ("Gaussian σ / 窗口半宽", "gaussian_sigma_fraction", .5, (.01, 10.)),
     "centroid_match": ("质心匹配规则", "centroid_match", "legacy_max", {
         "nearest": "每个目标取最近质心", "legacy_max": "峰分配给最近目标，再取最高峰"}),
-    "reuse_file_centroids": ("复用文件中的质心峰表", "reuse_file_centroids", False),
+    "overlap_deconvolution": ("重叠峰联合定量", "overlap_deconvolution", False),
+    "overlap_distance_fwhm": ("分组峰距上限（FWHM）", "overlap_distance_fwhm", 2., (.1, 10.)),
+    "overlap_interference_mz": ("辅助干扰离子 m/z（可选）", "overlap_interference_mz", ""),
+    **{name: (label, name, FIT_DEFAULTS[name], FIT_OPTIONS[name])
+       for group in FIT_GROUPS.values() for name, label in group.items()},
+    "reuse_file_centroids": ("复用原始 Profile 帧附带的质心峰表", "reuse_file_centroids", False),
     "centroid_intensity_mode": ("质心峰强度", "centroid_intensity_mode", "apex", {"apex": "峰顶强度", "sum": "峰内强度之和"}),
 }
+CENTROID_FIELDS = {
+    name: (label, f"centroid_profile.{name}", CENTROID_PROFILE_DEFAULTS[name], options)
+    for name, (label, options) in {
+        "peak_shape": ("重建峰形", {"gaussian": "高斯峰", "lorentzian": "洛伦兹峰", "pseudo_voigt": "伪 Voigt 峰"}),
+        "intensity_mode": ("原始强度含义", {"apex": "峰顶高度", "area": "积分面积"}),
+        "eta": ("洛伦兹峰占比 η", (0., 1.)),
+        "resolution_model": ("分辨率模型", {"orbitrap": "Orbitrap", "constant": "恒定分辨率", "custom": "自定义幂律"}),
+        "reference_mz": ("分辨率参考 m/z", (1., 100000.)),
+        "exponent": ("分辨率指数 α", (-1., 1.)),
+        "width_factor": ("峰宽倍数", (0.1, 10.)),
+        "radius": ("单侧计算范围（FWHM）", (1., 20.)),
+        "points_per_fwhm": ("每 FWHM 采样点数", (2., 20.)),
+    }.items()
+}
 ACQUISITION = {name: f"data.{name}" for name in ("mz_min", "mz_max", "resolution")}
-EDITOR_HEIGHT = 496
+EDITOR_HEIGHT = 400
 WORKFLOW_WIDGETS = {"input_path", "processing_output_path", "data_input_mode_widget", "data_metadata_csv",
-                    "workflow_selected", "workflow_template_choice", "data_parallel_enabled",
-                    "data_parallel_auto", "data_parallel_workers"}
+                    "workflow_selected", "workflow_template_choice", "data_native_enabled"}
 
 
 def _read_defaults(parameter):
     values = {name: parameter(f"data.{id_}", fallback)[0] for name, (_, id_, fallback, *_) in FIELDS.items()}
+    values["centroid_profile"] = {name: parameter(f"data.{id_}", fallback)[0]
+                                  for name, (_, id_, fallback, _) in CENTROID_FIELDS.items()}
     if values["prominence_ratio"] == 0:
         values["prominence_ratio"] = None
     values["lockmass"] = ({name: parameter(f"lockmass.{name}", fallback)[0] for name, fallback in
@@ -71,8 +144,8 @@ def _text(value):
     return ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
 
 
-def _field(st, name, value, key, parameter, *, on_change=None, disabled=False):
-    label, id_, fallback, *options = FIELDS[name]
+def _field(st, name, value, key, parameter, *, on_change=None, disabled=False, fields=FIELDS):
+    label, id_, fallback, *options = fields[name]
     custom_help = {
         "extraction_method": "选择在原始采样点上做窗口提取、匹配峰质心，或在相邻 Profile 采样点之间线性插值。",
         "gaussian_sigma_fraction": "高斯权重的 σ 与 ppm 窗口半宽之比。权重在窗口边界截断。",
@@ -87,14 +160,20 @@ def _field(st, name, value, key, parameter, *, on_change=None, disabled=False):
     if options and isinstance(options[0], dict):
         choices = list(options[0])
         return st.selectbox(label, choices, index=choices.index(value), format_func=options[0].get, **shared)
-    if name == "reference_mz":
+    if name == "reference_mz" and fields is FIELDS:
         return st.text_area(label, value=_text(value), height=85,
                             placeholder="893.5417, 874.7863", **shared)
+    if name == "overlap_interference_mz":
+        return st.text_input(label, value=value, placeholder="760.63157, 760.67395", **shared).strip()
     if name == "reference_snr_threshold":
         return st.number_input(label, *options[0], value=None if value is None else float(value),
                                placeholder=tr("沿用特征 SNR 阈值"), **shared)
     lower, upper = options[0]
     kwargs = {"step": 2} if name in {"baseline_window", "noise_window"} else {}
+    if name == "overlap_distance_fwhm":
+        kwargs["step"] = 0.1
+    if name in FIT_LIMITS and isinstance(fallback, float):
+        kwargs.update(step=FIT_STEPS.get(name, .01), format="%.6g")
     if name in {"feature_snr", "reference_noise_floor"}:
         kwargs["format"] = "%.6g"
     value = st.number_input(label, lower, upper, type(fallback)(0 if value is None else value),
@@ -117,14 +196,28 @@ def _load_config(data, graph):
     return result
 
 
-def _validate_settings(values):
+def _validate_settings(values, fields=FIELDS):
     for name, value in values.items():
-        if value is None and name in {"reference_snr_threshold", "prominence_ratio", "lockmass", "files"}:
+        if name == "file_workers":  # Already checked by the workflow and parameter file readers.
+            continue
+        if value is None and name in {"reference_snr_threshold", "prominence_ratio", "lockmass", "files", "centroid_profile"}:
+            continue
+        if name == "centroid_profile":
+            _validate_settings(value, CENTROID_FIELDS)
             continue
         if name == "lockmass":
             valid = isinstance(value, dict)
-        elif name == "reference_mz":
+        elif name == "reference_mz" and fields is FIELDS:
             valid = isinstance(value, (str, list)) or (type(value) in {int, float} and math.isfinite(value) and value > 0)
+        elif name == "overlap_interference_mz":
+            from .workflows import parse_reference_mz
+
+            valid = isinstance(value, str)
+            if valid and value.strip():
+                try:
+                    parse_reference_mz(value)
+                except ValueError:
+                    valid = False
         elif name == "files":
             valid = isinstance(value, list) and all(isinstance(item, str) and item for item in value)
         elif name == "reference_height":
@@ -133,7 +226,7 @@ def _validate_settings(values):
         elif name == "mass_expression":
             valid = isinstance(value, str)
         else:
-            _, _, default, *options = FIELDS[name]
+            _, _, default, *options = fields[name]
             if options and isinstance(options[0], dict):
                 valid = value in options[0]
             elif name == "frame_metadata":
@@ -145,10 +238,12 @@ def _validate_settings(values):
                 numeric_type = (int,) if isinstance(default, int) else (int, float)
                 valid = type(value) in numeric_type and math.isfinite(value) and lower <= value <= upper
         if not valid:
-            raise ValueError(f"Invalid value for {tr(FIELDS[name][0]) if name in FIELDS else name}.")
+            raise ValueError(f"Invalid value for {tr(fields[name][0]) if name in fields else name}.")
+    if "overlap_width_min" in values or "overlap_width_max" in values:
+        validate_fit_settings(values)
 
 
-def _canvas(graph, *, revision=0, selected=None, result=None, progress=None):
+def _canvas(graph, *, revision=0, selected=None, result=None, progress=None, height=EDITOR_HEIGHT):
     import streamlit.components.v1 as components
 
     component = components.declare_component("scmm_processing_graph", path=str(Path(__file__).with_name("components") / "processing_graph"))
@@ -166,13 +261,17 @@ def _canvas(graph, *, revision=0, selected=None, result=None, progress=None):
     return component(
         nodes=graph["nodes"], connections=graph["connections"], types=types, selected=selected, title=tr(graph["name"]),
         revision=revision, completed=completed, progress=progress or {}, readOnly=progress is not None,
-        height=382 if progress is not None else EDITOR_HEIGHT,
+        height=382 if progress is not None else height,
         key="processing_workflow_progress" if progress is not None else "processing_workflow_canvas",
         labels={"hint": tr("拖动节点排列。拖线或依次点击输出端和输入端即可连接。"),
                 "choose": tr("选择高亮的输入端完成连线，按 Esc 取消。"),
                 "disconnect": tr("点击断开"), "referenceEic": tr("参考离子 EIC"), "featureEic": tr("特征 EIC"),
                 "targetMz": tr("目标 m/z"), "massExpression": tr("组合运算"),
-                "export": tr("导出流程图 SVG"), "fit": tr("适应画布")},
+                "parallelAuto": tr("自动进程"), "parallelLimit": tr("进程 ×{0}"),
+                "threadAuto": tr("自动线程"), "threadLimit": tr("线程 ×{0}"),
+                "export": tr("导出流程图 SVG"), "fit": tr("适应画布"),
+                "direction": tr("流程图导出方向"), "right": tr("从左到右"), "down": tr("从上到下"),
+                "exporting": tr("正在布局流程图…"), "exportFailed": tr("流程图导出失败，请重试。")},
     )
 
 
@@ -280,6 +379,24 @@ def _reference_height_controls(st, settings, key):
     return settings
 
 
+def _centroid_controls(st, settings, key, parameter):
+    with st.popover("更多设置", width="stretch"):
+        st.markdown("**Centroid 谱图重建**")
+        st.caption("自动识别每帧谱图。Centroid 帧先重建为 Profile，再参与叠加与 EIC 提取。原始 Profile 帧保留采样值。")
+        columns = st.columns(2)
+        i = 0
+        for name in CENTROID_FIELDS:
+            if name == "eta" and settings["peak_shape"] != "pseudo_voigt":
+                continue
+            if name == "reference_mz" and settings["resolution_model"] == "constant":
+                continue
+            if name == "exponent" and settings["resolution_model"] != "custom":
+                continue
+            settings[name] = _field(columns[i % 2], name, settings[name], f"{key}_centroid_profile_{name}",
+                                    parameter, fields=CENTROID_FIELDS)
+            i += 1
+
+
 def eic_fields(st, settings, key, parameter):
     method = _field(st, "extraction_method", settings["extraction_method"], f"{key}_extraction_method", parameter)
     settings["extraction_method"] = method
@@ -303,7 +420,81 @@ def eic_fields(st, settings, key, parameter):
     return fields
 
 
-def _inspector(st, graph, acquired, parameter, paths, *, batch):
+def eic_more_settings(st, settings, key, parameter):
+    with st.popover("更多设置", key=f"{key}_more_settings", width="stretch"):
+        name = "overlap_deconvolution"
+        settings[name] = _field(st, name, settings[name], f"{key}_{name}", parameter)
+        st.caption("在原始 Profile 帧上按已知 m/z 联合拟合重叠峰。孤立峰沿用所选 EIC 方法。")
+        if not settings[name]:
+            return
+        for name in ("overlap_distance_fwhm", "overlap_interference_mz"):
+            settings[name] = _field(st, name, settings[name], f"{key}_{name}", parameter)
+        st.caption("单个参考离子需要填写已知邻峰的 m/z 才能联合拟合。")
+        try:
+            _validate_settings({"overlap_interference_mz": settings["overlap_interference_mz"]})
+        except ValueError:
+            st.error("请填写正数 m/z，多个值用逗号分隔。")
+        tabs = st.tabs(list(FIT_GROUPS), key=f"{key}_fit_tabs")
+        for tab, (title, group) in zip(tabs, FIT_GROUPS.items()):
+            if title == "筛选":
+                tab.caption("这些条件用于挑选标定峰。目标离子的定量条件见「拟合」。")
+            columns = tab.columns(2)
+            for i, name in enumerate(group):
+                settings[name] = _field(
+                    columns[i % 2], name, settings.get(name, FIT_DEFAULTS[name]), f"{key}_{name}", parameter,
+                    disabled=(name == "overlap_shape_threshold" and settings["overlap_peak_shape"] != "auto")
+                             or (name == "overlap_shape_smoothing" and settings["overlap_peak_shape"] == "gaussian"),
+                )
+            if title == "诊断":
+                tab.caption("每组仅在拟合峰高总和最大的帧上检查敏感性，定量结果保持不变。")
+        if settings["overlap_width_min"] > settings["overlap_width_max"]:
+            st.error("标定峰宽比下限不能大于上限。")
+        max_peaks = settings["overlap_calibration_frames"] * settings["overlap_peaks_per_frame"]
+        if settings["overlap_min_calibration_peaks"] > max_peaks:
+            st.warning("最少标定峰数超过候选峰总数上限，将采用高斯峰形。")
+        method = settings.get("extraction_method")
+        if ((method == "window" and settings["window_reduction"] != "max")
+                or (method == "centroid" and settings["centroid_intensity_mode"] == "sum")):
+            st.warning("重叠峰输出拟合峰高，孤立峰输出强度之和。建议选择质心匹配和峰顶强度，统一定量单位。")
+
+
+def _single_file_input(graph, nodes, selected):
+    inputs = {(edge["target"], edge["port"]): edge["source"] for edge in graph["connections"]}
+    source = inputs.get((selected, "eic"), selected)
+    frames = nodes.get(inputs.get((source, "frames")))
+    return frames is not None and len(frames["parameters"].get("files") or []) == 1
+
+
+def _parallel_controls(st, settings, key, parameter, *, single):
+    def control(column, name, mode_key, label, manual, limit, help_text, limit_help):
+        modes = {"off": "关闭", "auto": "自动", "manual": manual}
+        count_key = f"{key}_{name}"
+        workers = settings[name]
+        mode = {1: "off", 0: "auto"}.get(workers, "manual")
+
+        def update():
+            selected = st.session_state[mode_key]
+            settings[name] = {"off": 1, "auto": 0}.get(selected, st.session_state.get(count_key, 2))
+
+        mode = column.selectbox(label, list(modes), index=list(modes).index(mode), format_func=modes.get,
+                                key=mode_key, on_change=update, help=help_text)
+        if mode == "manual":
+            column.number_input(limit, min_value=2, value=max(2, workers), step=1,
+                                key=count_key, on_change=update, help=limit_help)
+
+    threads = st
+    if "file_workers" in settings:
+        files, threads = st.columns(2)
+        control(files, "file_workers", f"{key}_file_mode", "按文件并行", "指定进程数", "进程数上限",
+                "自动模式按文件数和可用内存分配进程。手动设置的进程数受文件数和逻辑处理器数限制。",
+                "每个进程处理一个文件，增加进程数会提高内存占用。")
+        if single:
+            st.caption("只有一个输入文件时，此步骤按单进程运行。")
+    control(threads, "compute_threads", f"{key}_thread_mode", "计算线程", "指定线程数", "每进程线程数上限",
+            parameter("data.compute_threads", 1)[1], "实际线程数取决于可用 CPU、内存和任务量。")
+
+
+def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
     state = st.session_state
     nodes = {node["id"]: node for node in graph["nodes"]}
     if not nodes:
@@ -312,19 +503,20 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch):
     special = {"reference_eic": "参考离子 EIC", "features": "特征 EIC"}
     names = {id_: special.get(id_, NODE_TYPES[node["kind"]][0]) for id_, node in nodes.items()}
     duplicates = list(names.values())
-    picker, actions = st.columns([3, 1], gap="small", vertical_alignment="bottom")
-    selected = picker.selectbox("选中节点", options=list(nodes), key="workflow_selected",
+    toolbar = st.container(horizontal=True, vertical_alignment="bottom")
+    selected = toolbar.selectbox("选中节点", options=list(nodes), key="workflow_selected",
                                 format_func=lambda id_: tr(names[id_]) + (f" · {list(nodes).index(id_) + 1}"
                                                                           if duplicates.count(names[id_]) > 1 else ""))
     node = nodes[selected]
-    if actions.button("删除节点", key=f"workflow_delete_{selected}", width="stretch"):
+    if toolbar.button("删除节点", key=f"workflow_delete_{selected}"):
         graph["nodes"] = [item for item in graph["nodes"] if item["id"] != selected]
         graph["connections"] = [wire for wire in graph["connections"] if selected not in (wire["source"], wire["target"])]
         state.workflow_assets.pop(selected, None)
         state.workflow_revision += 1
         st.rerun()
 
-    with st.container(height=EDITOR_HEIGHT, key=f"workflow_parameters_{selected}", autoscroll=False):
+    with st.container(height=EDITOR_HEIGHT,
+                      key=f"workflow_parameters_{selected}", autoscroll=False):
         if node["kind"] in {"import_spectrum", "import_mz"}:
             label = "选择叠加谱文件" if node["kind"] == "import_spectrum" else "选择 m/z 清单文件"
             upload = st.file_uploader(label, type=["csv", "tsv", "txt"], key=f"workflow_asset_{state.workflow_generation}_{selected}")
@@ -339,7 +531,15 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch):
 
         original = node["parameters"]
         key = f"workflow_node_{state.workflow_generation}_{selected}"
-        fields = [name for name in NODE_TYPES[node["kind"]][3] if name not in {"lockmass", "files", "reference_height"}]
+        fields = [name for name in NODE_TYPES[node["kind"]][3]
+                  if name not in {"lockmass", "centroid_profile", "files", "reference_height"}]
+        if "compute_threads" in fields:
+            fields = [name for name in fields if name not in ("file_workers", "compute_threads")]
+            single = (not batch or len(state.get("processing_acquisition", {}).get("files", [])) == 1
+                      or _single_file_input(graph, nodes, selected))
+            _parallel_controls(st, original, key, parameter, single=single)
+            if single and "denoise_execution" in fields:
+                fields.remove("denoise_execution")
         if node["kind"] == "frames" and st.button("使用文件的采集参数", key=f"{key}_reset_acquisition"):
             original.update(acquired)
             state.setdefault("workflow_auto_acquisition", {})[selected] = set(ACQUISITION)
@@ -368,6 +568,12 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch):
                     st.code(format_mass_expression(parse_mass_expression(expression, ports)), language=None)
                 except ValueError as error:
                     st.info(str(error))
+        if node["kind"] == "sum_file_spectra":
+            name = "merge_file_candidates"
+            original[name] = _field(st, name, original[name], f"{key}_{name}", parameter)
+            fields.remove(name)
+            if not original[name]:
+                fields.remove("feature_merge_ppm")
         if node["kind"] == "eic":
             fields = eic_fields(st, original, key, parameter)
         if node["kind"] == "cells" and (sources := reference_sources(graph, selected)):
@@ -386,6 +592,11 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch):
                     state.setdefault("workflow_auto_acquisition", {}).setdefault(selected, set(ACQUISITION)).discard(name)
                 callback = mark_manual
             column = columns[i % len(columns)]
+            if node["kind"] == "sum_file_spectra" and name == "feature_merge_ppm":
+                original[name] = column.number_input(
+                    "候选 m/z 合并容差（ppm）", *FIELDS[name][3], value=float(original[name]), key=widget_key,
+                    help="提取 EIC 前，将容差内的候选 m/z 合并为一个目标。独立定量后的特征对齐容差在输出节点设置。")
+                continue
             if name == "reference_mz" and node["kind"] == "reference_mz":
                 original[name] = column.number_input("参考离子 m/z", min_value=0.000001,
                                                      value=float(original[name]), format="%.10g", key=widget_key)
@@ -400,13 +611,17 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch):
                     st.caption("请填写有效的 m/z。可用逗号、分号或换行分隔多个值。")
                 else:
                     st.caption(tr("已识别 {0} 个参考离子").format(len(masses)))
+        if node["kind"] == "eic":
+            eic_more_settings(st, original, key, parameter)
+
         if node["kind"] == "frames":
             from .eic_ui import lockmass_controls
 
             if batch:
                 from .file.acquisition import resolve_ms_files
 
-                choices = [str(path) for path in resolve_ms_files(paths)]
+                files = resolve_ms_files(paths) if snapshot is None else snapshot[0]
+                choices = [str(path) for path in files]
                 prior = original.get("files")
                 if st.checkbox("使用全部导入文件", value=prior is None, key=f"{key}_all_files"):
                     original["files"] = None
@@ -420,6 +635,7 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch):
                         key=f"{key}_files",
                     )
             original["lockmass"] = lockmass_controls(st, f"{key}_lockmass", settings=original.get("lockmass"), configured=True)
+            _centroid_controls(st, original["centroid_profile"], key, parameter)
 
         if node["kind"] == "cells":
             original["reference_height"] = _reference_height_controls(st, original.get("reference_height"), key)
@@ -436,14 +652,17 @@ def _reusable_workflow(graph, auto_acquisition):
 
 
 def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defaults,
-                               default_template=DEFAULT_WORKFLOW_TEMPLATE):
+                               default_template=DEFAULT_WORKFLOW_TEMPLATE, snapshot=None):
     state = st.session_state
     for key, value in {"workflow_graph": workflow_template(default_template), "workflow_generation": 0, "workflow_revision": 0,
                        "workflow_assets": {}}.items():
         state.setdefault(key, value)
     defaults = _read_defaults(parameter)
     previous_signature = state.get("processing_acquisition_signature")
-    acquisition_defaults(st, paths, "processing", ACQUISITION)
+    if snapshot is None:
+        acquisition_defaults(st, paths, "processing", ACQUISITION)
+    else:
+        acquisition_defaults(st, paths, "processing", ACQUISITION, snapshot=snapshot)
     acquisition_changed = previous_signature != state.get("processing_acquisition_signature")
     acquired = {name: state[f"processing_{name}"] for name in ACQUISITION}
     defaults.update(acquired)
@@ -455,20 +674,21 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
         state.workflow_acquisition_revision = state.get("workflow_acquisition_revision", 0) + 1
     state.workflow_graph = graph
 
-    st.subheader("处理流程")
-    name_column, methods_column = st.columns([3, 2], gap="medium", vertical_alignment="bottom")
+    heading, name_column, save_method, save_params = st.columns([1.2, 3, 1, 1], vertical_alignment="center")
+    heading.subheader("处理流程", anchor=False)
     name_key = f"workflow_name_{state.workflow_generation}"
 
     def rename():
-        state.workflow_graph = {**state.workflow_graph, "name": state[name_key].strip() or "SCMeTA2"}
+        state.workflow_graph = {**state.workflow_graph, "name": state[name_key].strip() or "SCMeTA"}
 
     name_column.text_input("流程名称", value=tr(graph["name"]), key=name_key, on_change=rename)
-    method_panel = methods_column.popover("模板与方法文件", width="stretch")
-    with method_panel:
+    editor = st.container(key="workflow_editor")
+    with section(st, "模板与方法文件"):
+        presets, apply, upload, load = st.columns([2.5, 1, 3, 1], vertical_alignment="center")
         templates = list(WORKFLOW_TEMPLATES)
-        template = st.selectbox("内置流程", options=templates, index=templates.index(default_template),
+        template = presets.selectbox("内置流程", options=templates, index=templates.index(default_template),
                                 format_func=WORKFLOW_TEMPLATES.get, key="workflow_template_choice")
-        if st.button("应用模板", key="workflow_apply_template"):
+        if apply.button("应用模板", key="workflow_apply_template"):
             state.workflow_graph = workflow_template(template)
             state.workflow_generation += 1
             state.workflow_revision += 1
@@ -476,8 +696,8 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
             state.workflow_auto_acquisition = {}
             state.pop("workflow_selected", None)
             st.rerun()
-        uploaded = st.file_uploader("加载流程或参数文件", type=["json"], key="workflow_upload_config")
-        if st.button("加载配置", disabled=uploaded is None, key="workflow_load_config"):
+        uploaded = upload.file_uploader("加载流程或参数文件", type=["json"], key="workflow_upload_config")
+        if load.button("加载配置", disabled=uploaded is None, key="workflow_load_config"):
             try:
                 loaded, values, summary, replace, entries = _load_config(uploaded.getvalue(), graph)
             except (ValueError, TypeError, AttributeError, KeyError) as exc:
@@ -510,12 +730,12 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
             if skipped:
                 st.warning(tr("当前流程中找不到对应节点：{0}").format(", ".join(skipped)))
 
-    canvas_column, inspector_column = st.columns([3, 2], gap="medium")
+    canvas_column, inspector_column = editor.columns([3, 2], gap="medium")
     with canvas_column:
-        picker, actions = st.columns([3, 1], gap="small", vertical_alignment="bottom")
-        kind = picker.selectbox("节点类型", options=list(NODE_TYPES),
+        toolbar = st.container(horizontal=True, vertical_alignment="bottom")
+        kind = toolbar.selectbox("节点类型", options=list(NODE_TYPES),
                                 format_func=lambda key: NODE_TYPES[key][0], key="workflow_node_kind")
-        if actions.button("添加节点", key="workflow_add_node", width="stretch"):
+        if toolbar.button("添加节点", key="workflow_add_node"):
             id_ = f"node_{uuid4().hex[:10]}"
             settings = {}
             if kind == "reference_mz":
@@ -548,7 +768,7 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
                     st.rerun()
 
     with inspector_column:
-        _inspector(st, graph, acquired, parameter, paths, batch=batch)
+        _inspector(st, graph, acquired, parameter, paths, batch=batch, snapshot=snapshot)
     try:
         plan = execution_order(graph)
     except ValueError as exc:
@@ -558,10 +778,9 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
         if attached and batch:
             st.caption("批量处理时，导入的叠加谱或 m/z 清单由各文件共用。")
 
-    downloads = method_panel.columns(2)
     method = _reusable_workflow(graph, state.get("workflow_auto_acquisition", {}))
-    downloads[0].download_button("保存流程", config_json(method), "method.SCMeTA2-workflow.json", "application/json", key="workflow_save")
-    downloads[1].download_button("保存参数", config_json(parameters_file(graph, {})), "method.SCMeTA2-params.json", "application/json", key="workflow_save_params")
+    save_method.download_button("保存流程", config_json(method), "method.SCMeTA-workflow.json", "application/json", key="workflow_save")
+    save_params.download_button("保存参数", config_json(parameters_file(graph, {})), "method.SCMeTA-params.json", "application/json", key="workflow_save_params")
     references = [node["parameters"]["reference_mz"] for node in graph["nodes"] if node["kind"] == "reference_mz"]
     state.extraction_reference = (_text(references) if references else
                                   next((_text(node["parameters"]["reference_mz"]) for node in graph["nodes"]

@@ -1,5 +1,3 @@
-import numpy as np
-
 NORM_REGISTRY = {}
 
 def register_norm(name):
@@ -9,6 +7,8 @@ def register_norm(name):
     return wrapper
 
 def _check_array(X):
+    import numpy as np
+
     X = np.asarray(X, dtype=float)
     if X.ndim != 2:
         raise ValueError("Input data must be a 2D array (n_samples, n_features)")
@@ -35,7 +35,8 @@ def norm_max(X, params):
 
 @register_norm("quantile")
 def norm_quantile(X, params):
-    
+    import numpy as np
+
     X = _check_array(X)
 
     sorted_X = np.sort(X, axis=0)
@@ -54,6 +55,8 @@ def norm_pqn(X, params):
     """
     Anal. Chem. 2006, 78, 13, 4281-4290
     """
+    import numpy as np
+
     X = _check_array(X)
 
     reference = params.get("reference", "median")
@@ -89,7 +92,8 @@ def norm_zscore(X, params):
 
 @register_norm("log")
 def norm_log(X, params):
-    
+    import numpy as np
+
     X = _check_array(X)
     pseudo = params.get("pseudo", 1e-6)
 

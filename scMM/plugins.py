@@ -14,7 +14,7 @@ from zipfile import ZipFile
 PAGE_IDS = ("data", "preview", "preprocess", "discovery", "analysis", "annotation", "results", "terminal")
 SECTION_IDS = dict.fromkeys(PAGE_IDS)
 SECTION_IDS.update(discovery=("reduction", "clustering", "trajectory", "embedding", "evaluation"),
-                   analysis=("differential", "wgcna", "network", "supervised", "trends"),
+                   analysis=("differential", "enrichment", "wgcna", "network", "supervised", "trends"),
                    data=("extraction",),
                    preview=("chromatogram", "spectrum", "cells", "processed"),
                    preprocess=("normalize", "impute", "batch", "cell_filters", "feature_filters", "quality"),
@@ -34,6 +34,7 @@ class Plugin:
     pages: dict = field(default_factory=dict)
     sections: dict = field(default_factory=dict)
     algorithms: dict = field(default_factory=dict)
+    method_exporters: dict = field(default_factory=dict)
     module_name: str | None = None
     directory: TemporaryDirectory | None = None
 
@@ -54,6 +55,12 @@ class Plugin:
             raise ValueError(f"Unavailable algorithm name: {name}")
         self.algorithms[(kind, name)] = Algorithm(run, parameters, scale)
 
+    def method_exporter(self, name, exporter):
+        """Add an instrument's acquisition controls and native method writer."""
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", name) or name == "q_exactive" or name in self.method_exporters:
+            raise ValueError(f"Unavailable instrument exporter name: {name}")
+        self.method_exporters[name] = exporter
+
 
 @dataclass(frozen=True)
 class Algorithm:
@@ -72,6 +79,8 @@ class PluginRegistry:
         used = {key for installed in self.plugins.values() for key in installed.algorithms}
         if used.intersection(plugin.algorithms):
             raise ValueError("A plugin algorithm with this name is already loaded.")
+        if plugin.method_exporters and self.method_exporters().keys() & plugin.method_exporters.keys():
+            raise ValueError("An instrument exporter with this name is already loaded.")
         self.plugins[plugin.id] = plugin
         return plugin
 
@@ -126,3 +135,10 @@ class PluginRegistry:
     def algorithms(self, kind):
         return {name: algorithm for plugin in self.plugins.values()
                 for (category, name), algorithm in plugin.algorithms.items() if category == kind}
+
+    def method_exporters(self):
+        from .file.qe_method import QExactiveExporter
+
+        return {"q_exactive": QExactiveExporter(), **{
+            name: exporter for plugin in self.plugins.values() for name, exporter in plugin.method_exporters.items()
+        }}

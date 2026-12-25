@@ -1,14 +1,13 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from math import isfinite
 import re
 from pathlib import Path
 from typing import Callable
 
-import pandas as pd
-
-from .util.peak import DEFAULT_REFERENCE_NOISE_FLOOR
+from .util.constants import DEFAULT_REFERENCE_NOISE_FLOOR
 
 ProgressCallback = Callable[[float, str], None]
 
@@ -29,6 +28,8 @@ def parse_reference_mz(text):
 def load_metadata_csv(path):
     if not path:
         return None
+    import pandas as pd
+
     table = pd.read_csv(path)
     if "source_file" not in table:
         raise ValueError("Metadata CSV must contain source_file")
@@ -77,6 +78,8 @@ class ProcessingConfig:
     reference_noise_floor: float = DEFAULT_REFERENCE_NOISE_FLOOR
     exclude_ms2: bool = True
     parallel_workers: int = 1
+    centroid_profile: dict | None = None
+    backend: str = "auto"
 
 
 def run_processing(
@@ -87,10 +90,11 @@ def run_processing(
     workflow_assets: dict[str, bytes] | None = None,
 ):
     """Extract a CyESI dataset and report GUI-friendly progress."""
-    from .analysis import render_quality_report
+    from .file._acceleration import native_kernels
     from .util.parallel import worker_count
 
     workers = worker_count(config.parallel_workers)
+    backend = "native" if native_kernels(config.backend) is not None else "python"
 
     def report(fraction, message):
         if progress_callback is not None:
@@ -115,37 +119,43 @@ def run_processing(
             f"({mz_min:g}, {mz_max:g}); outside/boundary values: {outside}"
         )
     report(0.01, f"检查输入路径: {inputs}")
+    report(0.02, "谱图叠加与 EIC · " + ("C/Cython" if backend == "native" else "Python"))
     batch = source is None or (source.is_dir() and source.suffix.lower() != ".raw")
     metadata = load_metadata_csv(config.metadata_path)
     extract_progress = lambda value, message: report(0.05 + 0.8 * value, message)
     if workflow is not None:
-        from .file.graph_processing import run_processing_graph
+        from .file.graph_job import graph_output
 
-        data = run_processing_graph(config, workflow, workflow_assets or {}, metadata, extract_progress, batch=batch)
+        task = graph_output(config, workflow, workflow_assets or {}, metadata, extract_progress, batch=batch)
     else:
-        data = _run_legacy_processing(config, batch, source, metadata, extract_progress)
-    getattr(data, "uns", {}).setdefault("processing", {})["parallel_workers"] = workers
-    if config.rt_range is not None or config.frame_range is not None:
-        data.uns.setdefault("processing", {}).update(
-            frame_rt_range_seconds=list(config.rt_range or []),
-            original_frame_range=list(config.frame_range or []))
-    if config.file_ranges:
-        rows = []
-        for path, bounds in config.file_ranges.items():
-            rt = bounds.get("rt_range", (None, None))
-            frame = bounds.get("frame_range", (None, None))
-            rows.append(dict(source_file=path, rt_start=rt[0], rt_end=rt[1], frame_start=frame[0], frame_end=frame[1]))
-        data.uns.setdefault("processing", {})["file_frame_ranges"] = pd.DataFrame(rows).fillna(float("nan"))
-    report(0.88, "写入 H5AD 结果")
-    output = data.save(config.output_path)
+        task = nullcontext(_run_legacy_processing(config, batch, source, metadata, extract_progress))
+    with task as data:
+        getattr(data, "uns", {}).setdefault("processing", {}).update(parallel_workers=workers, spectrum_backend=backend)
+        if config.rt_range is not None or config.frame_range is not None:
+            data.uns.setdefault("processing", {}).update(
+                frame_rt_range_seconds=list(config.rt_range or []),
+                original_frame_range=list(config.frame_range or []))
+        if config.file_ranges:
+            import pandas as pd
+
+            rows = []
+            for path, bounds in config.file_ranges.items():
+                rt = bounds.get("rt_range", (None, None))
+                frame = bounds.get("frame_range", (None, None))
+                rows.append(dict(source_file=path, rt_start=rt[0], rt_end=rt[1], frame_start=frame[0], frame_end=frame[1]))
+            data.uns.setdefault("processing", {})["file_frame_ranges"] = pd.DataFrame(rows).fillna(float("nan"))
+        report(0.88, f"写入 H5AD 结果 · {config.output_path}")
+        output = data.save(config.output_path)
     qc_output = None
     create_qc = config.create_qc
     if workflow is not None:
         output_node = next(node for node in workflow["nodes"] if node["kind"] == "quantify")
         create_qc = output_node.get("parameters", {}).get("create_qc", workflow.get("parameters", {}).get("create_qc", create_qc))
     if create_qc:
-        report(0.94, "生成质量控制 PDF")
+        from .analysis import render_quality_report
+
         qc_output = output.with_name(f"{output.stem}_quality.pdf")
+        report(0.94, f"生成质量控制 PDF · {qc_output}")
         render_quality_report(data, qc_output)
     confirmed = getattr(data, "uns", {}).get("processing", {}).get("n_reference_confirmed", data.n_obs)
     report(1.0, f"处理完成: {confirmed}/{data.n_obs} 个候选事件通过参考离子判定 · {data.n_vars} 个特征")
@@ -177,6 +187,7 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         "max_zero_fraction": config.max_zero_fraction,
         "feature_block_size": config.feature_block_size,
         "parallel_workers": config.parallel_workers,
+        "backend": config.backend,
         "msconvert_path": config.msconvert_path or None,
         "rt_range": config.rt_range,
         "frame_range": config.frame_range,
@@ -187,6 +198,8 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         kwargs["mass_axis"] = config.mass_axis
     if config.lockmass is not None:
         kwargs["lockmass"] = config.lockmass
+    if config.centroid_profile is not None:
+        kwargs["centroid_profile"] = config.centroid_profile
     if batch:
         return CyESIData.load_from_directory(
             config.input_path,

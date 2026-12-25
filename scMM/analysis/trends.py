@@ -25,7 +25,7 @@ def trend_data(data, axis, features, *, cell_mask=None):
     cols = data.var_names.get_indexer(features)
     if (cols < 0).any() or not data.feature_keep_mask()[cols].all():
         raise ValueError("Selected features must be present and active.")
-    values = data.X[keep][:, cols]
+    values = data.X[np.ix_(keep, cols)]
     if hasattr(values, "toarray"):
         values = values.toarray()
     return coordinate[keep], pd.DataFrame(values, index=data.obs_names[keep], columns=features).replace(

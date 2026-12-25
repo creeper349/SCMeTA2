@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 
+from scMM.ui_layout import section
 from .analysis.linear import linear_result
 from .plot.linear import EIGENVALUE_LABELS, component_labels, loading_figure
 
@@ -40,7 +41,7 @@ def _loading_view(st, data, key, record, axes, labels):
 
 
 def _component_summary(st, data, key, record):
-    with st.expander("成分统计与保存位置"):
+    with section(st, "成分统计与保存位置"):
         st.caption(EIGENVALUE_LABELS[record["eigenvalue_basis"]])
         st.caption(f"拟合数据层：{record['source_layer']}")
         table = pd.DataFrame({"Component": record["components"], "Eigenvalue": record["eigenvalues"],

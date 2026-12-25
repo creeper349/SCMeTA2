@@ -7,12 +7,24 @@ import plotly.graph_objects as go
 from streamlit.testing.v1 import AppTest
 
 from scMM.i18n import languages, translate, localize_figure
+from scMM.processing_graph import NODE_TYPES, PORT_LABELS, WORKFLOW_TEMPLATES
+
+
+def test_english_workflow_node_and_port_labels():
+    labels = [node[0] for node in NODE_TYPES.values()]
+    for label in [*labels, *PORT_LABELS.values(), *WORKFLOW_TEMPLATES.values()]:
+        assert not re.search(r'[一-鿿]', translate(label, 'en')), label
 
 
 def test_language_packs_keep_template_placeholders_and_can_be_extended(tmp_path, monkeypatch):
     packs = languages()
     assert {'zh_CN', 'en'} <= set(packs)
     assert translate('物质注释', 'en') == 'Compound annotation'
+    for language in ("zh_CN", "en"):
+        old_prompt = "首次使用需要在 SCMeTA2 的 Python 环境中安装 Palantir。"
+        message = translate(old_prompt, language)
+        assert message == translate(old_prompt.replace("SCMeTA2", "SCMeTA"), language)
+        assert "SCMeTA " in message
     assert translate('○ **数据**', 'en') == '○ **Data**'
     assert translate('当前数据层：raw。切换后可重新运行降维。', 'en').startswith('Current data layer: raw')
     for source, target in packs['en']['messages'].items():
@@ -34,7 +46,7 @@ render_app()
 '''
     app = AppTest.from_string(script, default_timeout=30).run()
     assert not app.exception
-    assert any("SCMeTA2 CyESI Workbench" in w.value for w in app.sidebar.markdown)
+    assert any("SCMeTA CyESI Workbench" in w.value for w in app.sidebar.markdown)
     mode = next(w for w in app.radio if w.label == '输入模式')
     mode.set_value(mode.options[1]).run()
     app.selectbox(key="workflow_selected").set_value("features").run()
@@ -43,7 +55,7 @@ render_app()
     ppm.set_value(18.).run()
     app.selectbox(key='ui_language').set_value('en').run()
     assert not app.exception
-    assert any("SCMeTA2 CyESI Workbench" in w.value for w in app.sidebar.markdown)
+    assert any("SCMeTA CyESI Workbench" in w.value for w in app.sidebar.markdown)
     assert any('Data import' in w.value for w in app.header)
     assert app.number_input(key=key).value == 18.
     assert next(w for w in app.radio if w.key == mode.key).value == '处理单个 mzML / mzXML / RAW 文件'

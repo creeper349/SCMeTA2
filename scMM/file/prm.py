@@ -1,5 +1,5 @@
 """Target lists and method settings for Thermo PRM / targeted MS2."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from io import BytesIO, StringIO
 import csv
 import json
@@ -12,6 +12,18 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import pandas as pd
+
+
+@dataclass(frozen=True)
+class MethodItem:
+    """One editable acquisition item shared by instrument exporters."""
+
+    id: str
+    name: str = ""
+    mz: float | None = None
+    enabled: bool = True
+    settings: dict = field(default_factory=dict)
+    feature_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,7 +116,7 @@ class PRMSettings:
         return "Standard" if self.agc is None else "Custom"
 
 
-def annotation_targets(table, isotope_flags=None, *, missing_msms=True, exclude_isotopes=True):
+def annotation_targets(table, isotope_flags=None, *, missing_msms=True, exclude_isotopes=True, accepted_only=False):
     """Use measured precursor m/z, with one selectable row per feature."""
     columns = ["feature_id", "observed_mz", "name", "has_msms", "accepted", "is_isotope"]
     rows = table.loc[table["match_level"].ne("filtered"), columns].copy()
@@ -114,12 +126,16 @@ def annotation_targets(table, isotope_flags=None, *, missing_msms=True, exclude_
     rows["observed_mz"] = pd.to_numeric(rows["observed_mz"], errors="coerce")
     rows = rows[np.isfinite(rows["observed_mz"]) & rows["observed_mz"].gt(0)]
     rows["label"] = rows["name"].astype("string").fillna("").str.strip()
-    targets = rows.groupby("feature_id", sort=False).agg(
-        mz=("observed_mz", "first"), has_msms=("has_msms", "any"), isotope=("is_isotope", "any"))
+    targets = rows.groupby("feature_id", sort=False, observed=True).agg(
+        mz=("observed_mz", "first"), has_msms=("has_msms", "any"), isotope=("is_isotope", "any"),
+        accepted=("accepted", "any"))
     # Prefer the accepted names, with ranked candidates as the fallback.
     named = rows.loc[rows["label"].ne("")].sort_values("accepted", ascending=False, kind="stable")
     targets["name"] = named.drop_duplicates("feature_id").set_index("feature_id")["label"]
     targets["name"] = targets["name"].fillna("")
+    accepted = targets.pop("accepted")
+    if accepted_only:
+        targets = targets.loc[accepted]
     if missing_msms:
         targets = targets.loc[~targets["has_msms"]]
     if exclude_isotopes:
@@ -194,7 +210,7 @@ def _compound_label(ion):
     feature = " ".join(str(ion.feature_id).split())
     name = " ".join(ion.name.split())
     label = f"{feature} - {name}" if name else feature
-    return "SCMeTA2 " + label if label.startswith(("=", "+", "-", "@")) else label
+    return "SCMeTA " + label if label.startswith(("=", "+", "-", "@")) else label
 
 
 def _target_csv(settings, targets):

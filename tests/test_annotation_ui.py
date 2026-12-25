@@ -66,7 +66,7 @@ render_annotation_page()
     app.button(key='ann_prm_open').click().run()
     assert not app.exception
     assert app.selectbox(key='ann_prm_model').value == 'q_exactive'
-    assert app.get('download_button')
+    assert not app.button(key='ann_prm_build').proto.disabled
     app.session_state.ann_mirror = 'a0'
     app.run()
     assert not app.exception

@@ -4,8 +4,6 @@ import pandas as pd
 import pyopenms as oms
 import logging
 import math
-import gc
-import ctypes
 from pathlib import Path
 from tqdm.auto import tqdm
 from anndata import AnnData, read_h5ad
@@ -15,11 +13,14 @@ from .io import (load_single_file,
                  extract_peaks, 
                  align_frame)
 from .acquisition import resolve_ms_files
+from ..util.memory import _release_memory_to_os
 from .trim import ranges_for_file
 from .mass_axis import cluster_mass_axes, resolve_mass_axis
 from .eic import extraction_preview, select_preview_features
 from .lockmass import LockMassConfig, correction_factors, fit_lockmass, lockmass_metadata
-from ..util.peak import filter_spectrum, find_cell_peaks
+from .profile import centroid_profile_settings, frame_summary
+from ..overlap_settings import FIT_DEFAULTS
+from ..util.peak import filter_spectrum, find_cell_peaks, zero_fraction
 from ..util.normalize import normalize
 from ..util.annotation import SDFMzSearcher, DEFAULT_ADDUCTS_NEG, DEFAULT_ADDUCTS_POS
 
@@ -96,21 +97,6 @@ def _log_memory_usage(message: str) -> None:
     logging.info(" | ".join(parts))
 
 
-def _release_memory_to_os() -> None:
-    """Release Python garbage and return releasable glibc heap pages on Linux.
-
-    The call is best-effort and has no effect on the numerical workflow.  It is
-    particularly useful after destroying large pyOpenMS/native objects between
-    sequential raw-file processing steps.
-    """
-    gc.collect()
-    try:
-        libc = ctypes.CDLL("libc.so.6")
-        libc.malloc_trim(0)
-    except (OSError, AttributeError):
-        pass
-
-
 def _merged_reference_qc(first, obs):
     if "cell_keep_reference_snr" not in obs:
         return {}
@@ -125,6 +111,25 @@ def _validate_float_dtype(dtype):
     if dtype.kind != "f":
         raise TypeError("dtype must be a floating-point dtype.")
     return dtype
+
+
+def _overlap_options(enabled, distance, interference, settings, preprocess_kwargs):
+    flat = {key: preprocess_kwargs.pop(key) for key in FIT_DEFAULTS if key in preprocess_kwargs}
+    if not enabled:
+        return {}
+    settings = {**FIT_DEFAULTS, **(settings or {}), **flat}
+    if unknown := settings.keys() - FIT_DEFAULTS.keys():
+        raise ValueError(f"Unknown overlap settings: {', '.join(sorted(unknown))}")
+    return dict(overlap_deconvolution=True, overlap_distance_fwhm=distance,
+                overlap_interference_mz=interference, **settings)
+
+
+def _quantification_layers(snr, valid=None):
+    layers = {"feature_snr": snr}
+    if valid is not None:
+        layers["eic_valid"] = valid
+    return layers
+
 
 class CyESIData(AnnData):
     """CyESI cell-by-feature data backed by the AnnData data model."""
@@ -161,26 +166,28 @@ class CyESIData(AnnData):
             obs=adata.obs.copy(),
             var=adata.var.copy(),
             uns=dict(adata.uns),
-            obsm=adata.obsm.copy(),
-            varm=adata.varm.copy(),
-            obsp=adata.obsp.copy(),
-            varp=adata.varp.copy(),
-            layers=adata.layers.copy(),
+            obsm=dict(adata.obsm),
+            varm=dict(adata.varm),
+            obsp=dict(adata.obsp),
+            varp=dict(adata.varp),
+            layers=dict(adata.layers),
         )
-        result.ensure_cell_quality_metrics()
+        if not result.n_obs and result.X is not None:
+            result.ensure_cell_quality_metrics()
         return result
 
     def ensure_cell_quality_metrics(self, *, overwrite=False):
         """Store immutable per-cell metrics derived from the processed raw matrix."""
-        matrix = self.X.toarray() if hasattr(self.X, "toarray") else np.asarray(self.X)
-        if overwrite or "detected_features" not in self.obs:
-            self.obs["detected_features"] = np.count_nonzero(matrix > 0, axis=1).astype(
-                np.uint32
-            )
-        if overwrite or "raw_total_intensity" not in self.obs:
-            self.obs["raw_total_intensity"] = np.nansum(matrix, axis=1).astype(
-                np.float64, copy=False
-            )
+        if not overwrite and {"detected_features", "raw_total_intensity"}.issubset(self.obs.columns):
+            return self
+        from ..analysis.quality import matrix_metrics
+
+        total, detected = matrix_metrics(self.X, totals=overwrite or "raw_total_intensity" not in self.obs,
+                                         counts=overwrite or "detected_features" not in self.obs)
+        if detected is not None:
+            self.obs["detected_features"] = detected.astype(np.uint32, copy=False)
+        if total is not None:
+            self.obs["raw_total_intensity"] = total.astype(np.float64, copy=False)
         return self
 
     def ensure_matrix_layers(self):
@@ -323,7 +330,14 @@ class CyESIData(AnnData):
         matrix = self.X[cell_mask]
         if hasattr(matrix, "toarray"):
             matrix = matrix.toarray()
-        rate = np.count_nonzero(np.asarray(matrix) > 0, axis=0) / int(cell_mask.sum())
+        detected = np.asarray(matrix) > 0
+        if "eic_valid" in self.layers:
+            valid = np.asarray(self.layers["eic_valid"][cell_mask], dtype=bool)
+            total = valid.sum(axis=0)
+            rate = np.divide((detected & valid).sum(axis=0), total,
+                             out=np.full(self.n_vars, np.nan), where=total > 0)
+        else:
+            rate = np.count_nonzero(detected, axis=0) / int(cell_mask.sum())
         rate_column = "detection_rate_total" if source_file is None else "detection_rate_selected_file"
         self.var[rate_column] = rate.astype(np.float32)
         column = self.set_feature_filter(key, rate >= float(threshold))
@@ -449,6 +463,7 @@ class CyESIData(AnnData):
         preview_rt=None,
         preview_tic=None,
         shared_preview=False,
+        preview_features=None,
         extraction_result=None,
         reference_trace=None,
         debug_hook=None,
@@ -522,7 +537,7 @@ class CyESIData(AnnData):
             frame_ids = frame_obs["frame_id"].to_numpy()[ref_peaks]
             intensities = result["reference_signal"][ref_peaks, i]
             ratios = result["reference_ratio"][ref_peaks, i]
-            if labels is not None and (ref_peaks < 0).any():
+            if (ref_peaks < 0).any():
                 frame_ids, intensities, ratios = (np.where(ref_peaks >= 0, values, np.nan)
                                                   for values in (frame_ids, intensities, ratios))
             obs[f"reference_peak_frame_id_{label}"] = frame_ids
@@ -567,7 +582,7 @@ class CyESIData(AnnData):
         if preview_rt is not None:
             preview = extraction_preview(frame_data, preview_rt, result, source_file,
                                          shared_axis=shared_preview, tic=preview_tic,
-                                         reference_trace=reference_trace)
+                                         reference_trace=reference_trace, preview_features=preview_features)
             if preview is not None:
                 uns["eic_preview"] = preview
         return cls(
@@ -575,9 +590,7 @@ class CyESIData(AnnData):
             obs=obs,
             var=var,
             uns=uns,
-            layers={
-                "feature_snr": np.asarray(result["feature_snr"], dtype=dtype)
-            },
+            layers=_quantification_layers(np.asarray(result["feature_snr"], dtype=dtype), result.get("eic_valid")),
         )
 
     @classmethod
@@ -607,13 +620,22 @@ class CyESIData(AnnData):
         file_ranges=None,
         mass_axis=None,
         lockmass=None,
+        centroid_profile=None,
         save_eic_preview=True,
         exclude_ms2=True,
         parallel_workers=1,
+        overlap_deconvolution=False,
+        overlap_distance_fwhm=2.,
+        overlap_interference_mz="",
+        overlap_settings=None,
+        backend="auto",
         **preprocess_kwargs,
     ):
         """Load one mzML/mzXML/vendor RAW file and return cell-level AnnData."""
+        overlap = _overlap_options(overlap_deconvolution, overlap_distance_fwhm, overlap_interference_mz,
+                                   overlap_settings, preprocess_kwargs)
         lockmass = LockMassConfig.from_settings(lockmass)
+        centroid_profile = centroid_profile_settings(centroid_profile)
         if not exclude_ms2:
             frame_metadata = tuple(dict.fromkeys([*(frame_metadata or ()), "ms_level"]))
         reference_mz = reference_mz if reference_mz is not None else ref_mz
@@ -646,6 +668,7 @@ class CyESIData(AnnData):
             report(0.25, "叠加质谱图")
             summed = sum_spec(
                 exp,
+                backend=backend,
                 mz_range=mz_range,
                 resolution_200=resolution,
                 points_per_fwhm=resample_points_per_fwhm,
@@ -653,7 +676,9 @@ class CyESIData(AnnData):
                 include_ms2=not exclude_ms2,
                 intensity_dtype=dtype,
                 lockmass_factors=factors,
+                centroid_profile=centroid_profile,
                 parallel_workers=parallel_workers,
+                progress_callback=lambda value: report(.25 + .22 * value, f"叠加质谱图 · {Path(file_path).name}"),
                 **selection,
             )
             summed_mz, summed_intensity = summed.get_peaks()
@@ -666,6 +691,7 @@ class CyESIData(AnnData):
             )
             mz_list, _ = extract_peaks(
                 filtered,
+                backend=backend,
                 dtype=dtype,
                 mz_dtype=np.float64,
                 prominence_ratio=prominence_ratio,
@@ -691,6 +717,7 @@ class CyESIData(AnnData):
             exp,
             mz_list,
             ppm_tol,
+            backend=backend,
             ms_level=1,
             include_ms2=not exclude_ms2,
             dtype=dtype,
@@ -699,10 +726,18 @@ class CyESIData(AnnData):
             distance=distance,
             resolution_200=resolution,
             lockmass_factors=factors,
+            centroid_profile=centroid_profile,
+            mz_range=mz_range,
             collect_tic=save_eic_preview,
             parallel_workers=parallel_workers,
+            progress_callback=lambda value: report(.5 + .23 * value, f"提取 EIC · {Path(file_path).name}"),
+            **overlap,
             **selection,
         )
+        overlap_qc = frame_meta.attrs.pop("eic_overlap", None)
+        if "centroid_frames" in frame_meta.attrs:
+            report(.74, frame_summary(file_path, frame_meta.attrs["centroid_frames"],
+                                      frame_meta.attrs["profile_frames"], centroid_profile))
         frame_obs = cls._frame_obs(
             frame_meta,
             file_path,
@@ -733,6 +768,8 @@ class CyESIData(AnnData):
             ppm_tolerance=ppm_tol,
             **preprocess_kwargs,
         )
+        if overlap_qc is not None:
+            obj.uns["eic_overlap"] = {"eic": {"0": {"path": str(file_path), **overlap_qc}}}
         if calibration is not None:
             obj.uns["lockmass"] = lockmass_metadata(lockmass, [calibration])
         if spectrum_data is not None:
@@ -751,6 +788,8 @@ class CyESIData(AnnData):
             {
                 "ppm_tol": float(ppm_tol),
                 "resolution": float(resolution),
+                "centroid_profile": centroid_profile,
+                **overlap,
                 "ms_peak_snr_threshold": float(ms_peak_snr_threshold),
                 **({"ms_level": 1} if exclude_ms2 else {"ms_levels": [1, 2]}),
                 "mz_range": [float(mz_range[0]), float(mz_range[1])],
@@ -791,13 +830,22 @@ class CyESIData(AnnData):
         file_ranges=None,
         mass_axis=None,
         lockmass=None,
+        centroid_profile=None,
         save_eic_preview=True,
         exclude_ms2=True,
         parallel_workers=1,
+        overlap_deconvolution=False,
+        overlap_distance_fwhm=2.,
+        overlap_interference_mz="",
+        overlap_settings=None,
+        backend="auto",
         **preprocess_kwargs,
     ):
         """Process a directory using a shared feature axis and bounded memory."""
+        overlap = _overlap_options(overlap_deconvolution, overlap_distance_fwhm, overlap_interference_mz,
+                                   overlap_settings, preprocess_kwargs)
         lockmass = LockMassConfig.from_settings(lockmass)
+        centroid_profile = centroid_profile_settings(centroid_profile)
         if not exclude_ms2:
             frame_metadata = tuple(dict.fromkeys([*(frame_metadata or ()), "ms_level"]))
         reference_mz = reference_mz if reference_mz is not None else ref_mz
@@ -840,6 +888,7 @@ class CyESIData(AnnData):
                 selection = ranges_for_file(path, file_ranges, rt_range=rt_range, frame_range=frame_range)
                 summed = sum_spec(
                     exp,
+                    backend=backend,
                     mz_range=mz_range,
                     resolution_200=resolution,
                     points_per_fwhm=resample_points_per_fwhm,
@@ -847,6 +896,7 @@ class CyESIData(AnnData):
                     include_ms2=not exclude_ms2,
                     intensity_dtype=dtype,
                     lockmass_factors=file_factors(exp, path, selection, 0.4 * file_index / len(files)),
+                    centroid_profile=centroid_profile,
                     parallel_workers=parallel_workers,
                     **selection,
                 )
@@ -887,6 +937,7 @@ class CyESIData(AnnData):
             )
             mz_list, _ = extract_peaks(
                 shared,
+                backend=backend,
                 dtype=dtype,
                 mz_dtype=np.float64,
                 prominence_ratio=prominence_ratio,
@@ -914,6 +965,7 @@ class CyESIData(AnnData):
         local_kwargs.setdefault("n_jobs", n_jobs)
         local_kwargs["parallel_workers"] = parallel_workers
         objects = []
+        overlap_qc = {}
         for file_index, (path, file_meta) in enumerate(tqdm(
             file_records,
             desc="Extracting cells",
@@ -931,6 +983,7 @@ class CyESIData(AnnData):
                 exp,
                 mz_list,
                 ppm_tol,
+                backend=backend,
                 ms_level=1,
                 include_ms2=not exclude_ms2,
                 dtype=dtype,
@@ -939,10 +992,19 @@ class CyESIData(AnnData):
                 distance=distance,
                 resolution_200=resolution,
                 lockmass_factors=file_factors(exp, path, selection, 0.4 + 0.55 * file_index / len(files)),
+                centroid_profile=centroid_profile,
+                mz_range=mz_range,
                 collect_tic=save_eic_preview and file_index == 0,
                 parallel_workers=parallel_workers,
+                **overlap,
                 **selection,
             )
+            if (qc := frame_meta.attrs.pop("eic_overlap", None)) is not None:
+                overlap_qc[str(file_index)] = {"path": str(path), **qc}
+            if progress_callback is not None and "centroid_frames" in frame_meta.attrs:
+                progress_callback(.4 + .55 * file_index / len(files),
+                                  frame_summary(path, frame_meta.attrs["centroid_frames"],
+                                                frame_meta.attrs["profile_frames"], centroid_profile))
             frame_obs = cls._frame_obs(
                 frame_meta,
                 path,
@@ -989,19 +1051,24 @@ class CyESIData(AnnData):
                     f"文件级细胞提取: {file_index + 1}/{len(file_records)} files",
                 )
 
-        return cls._merge_shared_objects(
+        result = cls._merge_shared_objects(
             objects, file_records, dataset=dir_path, dtype=dtype, reference_mz=reference_mz,
             reference_mode=reference_mode, ppm_tol=ppm_tol, resolution=resolution, mz_range=mz_range,
             exclude_ms2=exclude_ms2, mz_list=mz_list, spectrum_data=spectrum_data,
             mass_axis=mass_axis, lockmass=lockmass, calibrations=calibrations,
+            centroid_profile=centroid_profile,
             progress_callback=progress_callback,
         )
+        result.uns["processing"].update(overlap)
+        if overlap_qc:
+            result.uns["eic_overlap"] = {"eic": overlap_qc}
+        return result
 
     @classmethod
     def _merge_shared_objects(
         cls, objects, file_records, *, dataset, dtype, reference_mz, reference_mode, ppm_tol,
         resolution, mz_range, exclude_ms2, mz_list, spectrum_data, mass_axis=None,
-        lockmass=None, calibrations=None, progress_callback=None,
+        lockmass=None, calibrations=None, progress_callback=None, centroid_profile=None,
     ):
         all_features = pd.Index(
             sorted(
@@ -1013,6 +1080,8 @@ class CyESIData(AnnData):
         X_parts = []
         snr_parts = []
         obs_parts = []
+        track_validity = any("eic_valid" in obj.layers for obj in objects)
+        valid_parts = []
         for obj in objects:
             aligned = pd.DataFrame(
                 0.0,
@@ -1024,6 +1093,10 @@ class CyESIData(AnnData):
             aligned_snr = aligned.copy()
             aligned_snr.loc[:, :] = 0.0
             aligned_snr.loc[:, obj.var_names] = obj.layers["feature_snr"]
+            if track_validity:
+                valid = np.zeros(aligned.shape, dtype=np.uint8)
+                valid[:, all_features.get_indexer(obj.var_names)] = obj.layers.get("eic_valid", 1)
+                valid_parts.append(valid)
             X_parts.append(aligned)
             snr_parts.append(aligned_snr)
             obs_parts.append(obj.obs.copy())
@@ -1037,15 +1110,11 @@ class CyESIData(AnnData):
         )
         combined.index = obs.index
         combined_snr.index = obs.index
-        zero_fraction = (
-            np.mean(combined.to_numpy() == 0, axis=0)
-            if len(combined)
-            else np.ones(len(all_features))
-        )
+        valid = np.vstack(valid_parts) if valid_parts else None
         var = pd.DataFrame(
             {
                 "mz": all_features.astype(float),
-                "zero_fraction": zero_fraction,
+                "zero_fraction": zero_fraction(combined.to_numpy(), valid),
             },
             index=all_features,
         )
@@ -1068,14 +1137,13 @@ class CyESIData(AnnData):
                     **_merged_reference_qc(objects[0], obs),
                     "ppm_tol": float(ppm_tol),
                     "resolution": float(resolution),
+                    "centroid_profile": centroid_profile_settings(centroid_profile),
                     "shared_feature_count": int(len(mz_list)),
                     **({"ms_level": 1} if exclude_ms2 else {"ms_levels": [1, 2]}),
                     "mz_range": [float(mz_range[0]), float(mz_range[1])],
                 },
             },
-            layers={
-                "feature_snr": combined_snr.to_numpy(dtype=dtype, copy=False)
-            },
+            layers=_quantification_layers(combined_snr.to_numpy(dtype=dtype, copy=False), valid),
         )
         if "eic_preview" in objects[0].uns:
             result.uns["eic_preview"] = select_preview_features(objects[0].uns["eic_preview"], dict(zip(all_features, all_features)))
@@ -1186,12 +1254,19 @@ class CyESIData(AnnData):
     @staticmethod
     def _finish_independent_objects(result, objects, feature_merge_ppm, resolution, exclude_ms2, mz_range,
                                     progress_callback=None):
+        processing = objects[0].uns.get("processing", {})
+        if "eic_overlap" in objects[0].uns:
+            result.uns["eic_overlap"] = {
+                "eic": {str(i): obj.uns["eic_overlap"]["eic"]["0"] for i, obj in enumerate(objects)}
+            }
         result.uns["processing"].update(
             {
                 "feature_strategy": "independent",
                 "n_files": len(objects),
                 "feature_merge_ppm": float(feature_merge_ppm),
                 "resolution": float(resolution),
+                "centroid_profile": centroid_profile_settings(processing.get("centroid_profile")),
+                **{name: value for name, value in processing.items() if name.startswith("overlap_")},
                 **_merged_reference_qc(objects[0], result.obs),
                 **({"ms_level": 1} if exclude_ms2 else {"ms_levels": [1, 2]}),
                 "mz_range": list(map(float, mz_range)),
@@ -1233,6 +1308,8 @@ class CyESIData(AnnData):
         obs_parts = []
         files = {}
         summed_spectra = {}
+        track_validity = any("eic_valid" in obj.layers for obj in objects)
+        valid_parts = []
         for object_index, obj in enumerate(objects):
             local_X = obj.X.toarray() if hasattr(obj.X, "toarray") else np.asarray(obj.X)
             local_snr = np.asarray(
@@ -1240,9 +1317,16 @@ class CyESIData(AnnData):
             )
             merged_X = np.zeros((obj.n_obs, len(clusters)), dtype=local_X.dtype)
             merged_snr = np.zeros_like(merged_X)
+            if track_validity:
+                merged_valid = np.zeros_like(merged_X, dtype=np.uint8)
+                local_valid = obj.layers.get("eic_valid")
+                valid_parts.append(merged_valid)
             for global_index, local_indices in local_maps[object_index].items():
                 merged_X[:, global_index] = np.max(local_X[:, local_indices], axis=1)
                 merged_snr[:, global_index] = np.max(local_snr[:, local_indices], axis=1)
+                if track_validity:
+                    merged_valid[:, global_index] = (1 if local_valid is None else
+                                                     np.any(local_valid[:, local_indices], axis=1))
             X_parts.append(merged_X)
             snr_parts.append(merged_snr)
             obs_parts.append(obj.obs.copy())
@@ -1251,6 +1335,7 @@ class CyESIData(AnnData):
 
         X = np.vstack(X_parts)
         snr = np.vstack(snr_parts)
+        valid = np.vstack(valid_parts) if valid_parts else None
         obs = pd.concat(obs_parts, axis=0)
         obs.index = pd.Index(
             [f"cell_{i:08d}" for i in range(len(obs))], name="cell_id"
@@ -1261,7 +1346,7 @@ class CyESIData(AnnData):
         var = pd.DataFrame(
             {
                 "mz": centers,
-                "zero_fraction": np.mean(X == 0, axis=0),
+                "zero_fraction": zero_fraction(X, valid),
                 "source_file_count": source_counts,
             },
             index=feature_ids,
@@ -1270,7 +1355,7 @@ class CyESIData(AnnData):
             X=X,
             obs=obs,
             var=var,
-            layers={"feature_snr": snr},
+            layers=_quantification_layers(snr, valid),
             uns={
                 "files": files,
                 "file_meta": {"name": dataset_name},

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+from scMM.ui_layout import section
 from .analysis.clustering import SWEEP_DEFAULTS, evaluate_clustering, parse_values, preferred_value, scan_parameters, suggested_values
 from .i18n import tr
 from .plot.cluster_quality import BLUE, FRACTIONS, NAMES, cluster_profile, reference_figure, scan_figure
@@ -60,7 +61,7 @@ def _show_diagnostics(st, result, repeats):
     _plotly_with_export(st, cluster_profile(counts, silhouettes), "cluster_qc_profile")
     if len(counts) > 24:
         st.caption("图中优先展示平均轮廓系数最低的 24 个簇，完整结果见指标表。")
-    with st.expander("各簇明细与全部指标"):
+    with section(st, "各簇明细与全部指标"):
         st.caption("Calinski–Harabasz 越高，簇间差异相对簇内变异越大。Davies–Bouldin 越低，簇相对其相邻簇越紧凑。ARI 接近 1 表示两种划分一致，接近 0 表示与随机一致水平相近。")
         if "recovery" in counts:
             st.caption("簇恢复度取每次抽样中与原簇最吻合的簇，计算细胞集合的交并比后求平均。原簇被拆分、合并或变成噪声都会降低恢复度。")
@@ -163,7 +164,9 @@ def _show_scan(st, data, label, run, scan, parameter, current, repeats, referenc
         metrics.update(evaluation_seed=seed, subsample_repeats=repeats, subsample_fraction=fraction)
         if reference is not None:
             metrics["reference_key"] = reference
-        _engine(data).store_cluster_labels(name, scan.positions, scan.labels[choice], settings, metrics)
+        from scMM.edit_history import edit
+        with edit(st, data, "将所选结果写入新 obs 列", obs=[name], uns=[f"{name}_qc", ("cluster_runs", name)]):
+            _engine(data).store_cluster_labels(name, scan.positions, scan.labels[choice], settings, metrics)
         st.success(tr("已将所选聚类写入 obs 列 {0}。").format(name))
     elif name in data.obs:
         st.caption("该列名已存在，请填写一个新名称。")
@@ -193,7 +196,7 @@ def render_cluster_evaluation(st, data, algorithms):
                  and (rep is not None or run.get("layer") == layer))
     if not can_refit:
         st.caption("当前标签可用于分离度和参考类别评估。重抽样和参数比较需要该聚类的原算法、参数与输入表示。")
-    with st.expander("重抽样设置"):
+    with section(st, "重抽样设置"):
         a, b, c = st.columns(3)
         value, help_text = _bounded_default("discovery.qc_repeats", 5, 0, 100)
         repeats = a.number_input("重抽样次数（0=跳过）", 0, 100, int(value), help=help_text, disabled=not can_refit, key="cluster_qc_repeats")

@@ -97,6 +97,8 @@ def fit_lockmass(exp, config, path, selection, resolution, report=None):
     source = Path(path).name
     for frame, spectrum in selected_frames(exp, **selection):
         polarity = spectrum.getInstrumentSettings().getPolarity()
+        # pyOpenMS 3.6 returns an enum, earlier releases return its integer code.
+        polarity = getattr(polarity, "value", polarity)
         mz, intensity = spectrum.get_peaks()
         if not spectrum.isSorted():
             order = np.argsort(mz)

@@ -1,0 +1,27 @@
+"""Per-file quantification, independent of the instrument reader and AnnData."""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ..util.peak import denoise_cell_features, quantify_cell_features
+
+
+def read_trace(item, index, mz):
+    if isinstance(item, Path):
+        values = np.load(item, mmap_mode="r", allow_pickle=False)
+        return pd.DataFrame(values, index=index, columns=mz, copy=False)
+    return item
+
+
+def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fraction, *, report, parallel_workers=1):
+    data = read_trace(item, index, mz)
+    peaks = denoise_cell_features(
+        data, detection, reference_indices=refs,
+        baseline_window=params["baseline_window"], noise_window=params["noise_window"],
+        feature_block_size=params["feature_block_size"], show_progress=False,
+        parallel_workers=parallel_workers,
+        progress_callback=lambda fraction, message: report(fraction, f"{path.name} · {message}"),
+    )
+    # Detection metadata already lives in the coordinator.
+    return quantify_cell_features(data, {}, peaks, params["feature_snr"], max_zero_fraction)

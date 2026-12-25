@@ -61,6 +61,14 @@ def _translate(text, language, directory):
     messages, patterns = _catalog(language, directory)
     if text in messages:
         return messages[text]
+    if "/100" in text:
+        if header := re.fullmatch(r"⏳ (.*?) · (\d+%) · (.*)", text):
+            title, percent, message = header.groups()
+            return f"⏳ {_translate(title, language, directory)} · {percent} · {_translate(message, language, directory)}"
+        if step := re.fullmatch(r"(\[[\w-]+\] )?([^:\n]+)(: \d+/100)(?: · (.*))?", text):
+            node, label, progress, detail = step.groups()
+            suffix = " · " + _translate(detail, language, directory) if detail else ""
+            return f"{node or ''}{messages.get(label, label)}{progress}{suffix}"
     for pattern, target in patterns:
         match = pattern.fullmatch(text)
         if match:
@@ -102,9 +110,11 @@ def english_plot_label(text):
 
 def language_selector(st):
     packs = languages()
-    st.session_state.setdefault("ui_language", "zh_CN")
-    st.sidebar.selectbox("Language / 语言", list(packs), key="ui_language",
-                         format_func=lambda code: packs[code]["name"])
+    codes = list(packs)
+    preferred = st.session_state.get("_preferred_language", st.session_state.get("ui_language", "zh_CN"))
+    selected = st.sidebar.selectbox("Language / 语言", codes, key="ui_language",
+                                    index=codes.index(preferred), format_func=lambda code: packs[code]["name"])
+    st.session_state["_preferred_language"] = selected
 
 
 def localize_figure(figure, *, english_export=False):
@@ -143,7 +153,7 @@ def localize_figure(figure, *, english_export=False):
 
 _TEXT_METHODS = {"header", "subheader", "title", "caption", "markdown", "text", "write", "info", "error", "warning", "success",
                  "button", "download_button", "checkbox", "toggle", "number_input", "text_input", "text_area", "selectbox", "radio",
-                 "multiselect", "slider", "select_slider", "color_picker", "file_uploader", "expander", "popover",
+                 "multiselect", "slider", "select_slider", "color_picker", "file_uploader", "popover",
                  "dialog", "spinner", "metric", "toast", "pills", "segmented_control"}
 _CHOICES = {"selectbox", "radio", "multiselect", "select_slider", "pills", "segmented_control"}
 _WIDGETS = {"button", "download_button", "checkbox", "toggle", "number_input", "text_input", "text_area", "selectbox", "radio",
@@ -172,6 +182,10 @@ class LocalizedUI:
         def call(*args, **kwargs):
             import inspect
             original = args[0] if args else kwargs.get("label", "")
+            if name == "expander":
+                # Plugins written for the previous layout still use this container.
+                from scMM.ui_layout import section
+                return section(self, original)
             if name in _WIDGETS and not kwargs.get("key"):
                 caller = inspect.currentframe().f_back
                 # Use the source label for a stable widget identity across languages.

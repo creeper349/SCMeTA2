@@ -60,7 +60,7 @@ def test_isolated_peak_preserves_centroid_and_fwhm_limit():
     ("max", [[12., 0., 10.]] * 4),
     ("sum", [[22., 0., 14.], [22., 0., 14.], [17., 0., 14.], [22., 0., 14.]]),
 ])
-def test_targeted_alignment_preserves_global_peak_selection_and_metadata(aggregate, expected):
+def test_native_profile_peak_table_preserves_aggregation_and_metadata(aggregate, expected):
     exp = oms.MSExperiment()
     heights = [0, 0, 4, 10, 4, 1, 5, 12, 5, 0, 0]
     for i in range(9):
@@ -70,6 +70,8 @@ def test_targeted_alignment_preserves_global_peak_selection_and_metadata(aggrega
             intensity[4] = -8.
             spec.set_peaks((mz, intensity))
         spec.setMSLevel(2 if i % 3 == 0 else 1)
+        spec.setType(oms.SpectrumSettings.SpectrumType.PROFILE)
+        spec.setMetaValue("thermo_scan_number", i + 1)
         spec.setRT(i * 2.)
         spec.setNativeID(f"scan={i + 1}")
         exp.addSpectrum(spec)
@@ -78,9 +80,14 @@ def test_targeted_alignment_preserves_global_peak_selection_and_metadata(aggrega
     targets = [mass[1], 500., mass[0] * (1. - 7e-6)]
     params = dict(ppm=7.01, prominence_ratio=.15, distance=2, resolution_200=35000.,
                   frame_range=(1, 7), rt_range=(4., 14.), lockmass_factors={5: 1.000001},
-                  collect_tic=True, aggregate=aggregate)
+                  collect_tic=True, aggregate=aggregate, reuse_file_centroids=True,
+                  raw_centroid_peaks=lambda scan: exp.getSpectrum(scan - 1).get_peaks())
     aligned, metadata = align_frame(exp, targets, **params)
     np.testing.assert_array_equal(aligned.to_numpy(), expected)
+    # Without a separate table there is only one resolved profile apex per target.
+    params.pop("raw_centroid_peaks")
+    from_profile, _ = align_frame(exp, targets, **params)
+    np.testing.assert_array_equal(from_profile.to_numpy(), [[12., 0., 10.]] * 4)
     assert aligned.index.to_list() == metadata.index.to_list() == [2, 4, 5, 7]
     assert metadata.to_dict("list") == {
         "rt": [4., 8., 10., 14.], "ms_level": [1, 1, 1, 1],
@@ -152,8 +159,8 @@ def test_profile_eic_interpolates_bracketing_points_on_corrected_mass_axis():
     scan.setType(oms.SpectrumSettings.SpectrumType.CENTROID)
     centroided = oms.MSExperiment()
     centroided.addSpectrum(scan)
-    with pytest.raises(ValueError, match="requires profile spectra"):
-        align_frame(centroided, [101.], extraction_method="linear")
+    reconstructed, _ = align_frame(centroided, [100., 101., 102.], extraction_method="linear")
+    np.testing.assert_allclose(reconstructed.iloc[0], [10., 0., 30.], rtol=.03)
 
 
 def test_centroid_eic_supports_nearest_peak_and_both_intensity_conventions():

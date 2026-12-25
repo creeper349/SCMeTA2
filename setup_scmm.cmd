@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
-title SCMeTA2 environment setup
+title SCMeTA environment setup
 set "SCMM_SETUP_FILE=%~f0"
 set "SCMM_SETUP_PREFIX=%~dp0.scmm-env"
 set "SCMM_SETUP_CHECK=0"
@@ -26,10 +26,10 @@ if /i "%~1"=="--python" (
 shift
 goto arguments
 :run_setup
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $text=[IO.File]::ReadAllText($env:SCMM_SETUP_FILE); $marker='# SCMM_INSTALLER_BODY'; & ([scriptblock]::Create($text.Substring($text.LastIndexOf($marker)+$marker.Length))); } catch { Write-Host ('[SCMeTA2] ERROR: '+$_) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; exit 1 }"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $text=[IO.File]::ReadAllText($env:SCMM_SETUP_FILE); $marker='# SCMM_INSTALLER_BODY'; & ([scriptblock]::Create($text.Substring($text.LastIndexOf($marker)+$marker.Length))); } catch { Write-Host ('[SCMeTA] ERROR: '+$_) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; exit 1 }"
 set "SCMM_SETUP_EXIT=%errorlevel%"
 echo.
-if not "%SCMM_SETUP_EXIT%"=="0" echo [SCMeTA2] Setup failed with exit code %SCMM_SETUP_EXIT%. Review the error above.
+if not "%SCMM_SETUP_EXIT%"=="0" echo [SCMeTA] Setup failed with exit code %SCMM_SETUP_EXIT%. Review the error above.
 if "%SCMM_SETUP_NOPAUSE%"=="0" pause
 exit /b %SCMM_SETUP_EXIT%
 
@@ -66,7 +66,7 @@ function Install-Miniconda {
     $installer = Join-Path $cache 'Miniconda3-latest-Windows-x86_64.exe'
     New-Item -ItemType Directory -Path $cache -Force | Out-Null
     if (-not (Test-Path -LiteralPath $installer)) {
-        Write-Host '[SCMeTA2] Conda was not found. Downloading official Miniconda...' -ForegroundColor Cyan
+        Write-Host '[SCMeTA] Conda was not found. Downloading official Miniconda...' -ForegroundColor Cyan
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $download = "$installer.download"
         Invoke-WebRequest -UseBasicParsing -Uri 'https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe' -OutFile $download
@@ -77,11 +77,11 @@ function Install-Miniconda {
         Remove-Item -LiteralPath $installer
         throw 'Miniconda installer signature verification failed. Run setup_scmm.cmd again to download a fresh copy.'
     }
-    Write-Host "[SCMeTA2] Miniconda will be installed for the current user in $runtimeRoot"
+    Write-Host "[SCMeTA] Miniconda will be installed for the current user in $runtimeRoot"
     Write-Host 'Miniconda license and terms: https://www.anaconda.com/legal'
     $consent = Read-Host 'Accept the Miniconda license and terms and continue installation? [y/N]'
     if ($consent -notmatch '^[Yy]$') { throw 'Miniconda installation was declined. To use an existing Python 3.11, run setup_scmm.cmd --python "C:\Python311\python.exe".' }
-    Write-Host '[SCMeTA2] Installing Miniconda. Please wait...' -ForegroundColor Cyan
+    Write-Host '[SCMeTA] Installing Miniconda. Please wait...' -ForegroundColor Cyan
     $process = Start-Process -FilePath $installer -Wait -PassThru -WindowStyle Hidden -ArgumentList "/InstallationType=JustMe /RegisterPython=0 /AddToPath=0 /S /D=$runtimeRoot"
     if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $condaPath)) {
         throw "Miniconda installation failed (exit $($process.ExitCode)). Check the permissions for $runtimeRoot, or install Miniconda manually and rerun setup_scmm.cmd."
@@ -111,7 +111,7 @@ function Find-Python {
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'pyproject.toml'))) {
-    throw 'pyproject.toml is missing. Keep the complete SCMeTA2 project next to setup_scmm.cmd.'
+    throw 'pyproject.toml is missing. Keep the complete SCMeTA project next to setup_scmm.cmd.'
 }
 $python = @((Join-Path $prefix 'python.exe'), (Join-Path $prefix 'Scripts\python.exe')) |
     Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -127,7 +127,7 @@ if (-not $python) {
         $conda = Find-Conda
         if (-not $conda) { $conda = Install-Miniconda }
     }
-    Write-Host "[SCMeTA2] Creating environment: $prefix" -ForegroundColor Cyan
+    Write-Host "[SCMeTA] Creating environment: $prefix" -ForegroundColor Cyan
     if ($conda) {
         & $conda create --prefix $prefix --override-channels --channel conda-forge python=3.11 pip -y
         if ($LASTEXITCODE -ne 0) { throw "Conda environment creation failed (exit $LASTEXITCODE)." }
@@ -139,7 +139,7 @@ if (-not $python) {
     }
 }
 & $python -c "import sys,struct; print(sys.version); sys.exit(0 if sys.version_info[:2] == (3,11) and struct.calcsize('P') == 8 else 1)"
-if ($LASTEXITCODE -ne 0) { throw 'SCMeTA2 requires 64-bit Python 3.11. Check the environment path above.' }
+if ($LASTEXITCODE -ne 0) { throw 'SCMeTA requires 64-bit Python 3.11. Check the environment path above.' }
 
 # Install missing distributions and update incompatible versions.
 $inspect = @'
@@ -149,13 +149,14 @@ project = tomllib.loads((pathlib.Path(sys.argv[1]) / 'pyproject.toml').read_text
 required = project['dependencies'] + project.get('optional-dependencies', {}).get('web', []) + project.get('optional-dependencies', {}).get('ml', [])
 normalize = lambda name: re.sub(r'[-_.]+', '-', name).lower()
 installed = {normalize(d.metadata['Name']): d for d in metadata.distributions(path=[sysconfig.get_path('purelib')]) if d.metadata['Name']}
+local_build = 'setuptools' in installed and 'wheel' in installed and Requirement('setuptools>=64').specifier.contains(installed['setuptools'].version)
 missing = []
 for text in required:
     requirement = Requirement(text)
     distribution = installed.get(normalize(requirement.name))
     if distribution is None or not requirement.specifier.contains(distribution.version, prereleases=True):
         missing.append(text)
-print(json.dumps({'missing': missing, 'scmm': 'scmm' in installed, 'pythonnet': 'pythonnet' in installed,
+print(json.dumps({'missing': missing, 'scmm': 'scmm' in installed, 'pythonnet': 'pythonnet' in installed, 'local_build': local_build,
                   'scmm_version': installed['scmm'].version if 'scmm' in installed else None,
                   'project_version': project['version']}))
 '@
@@ -167,12 +168,20 @@ $dllDir = Join-Path $prefix 'Library\bin\ThermoRawFileReader'
 $dlls = @('ThermoFisher.CommonCore.Data.dll', 'ThermoFisher.CommonCore.RawFileReader.dll')
 $missingDlls = @($dlls | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dllDir $_)) })
 $rawReady = $packages.pythonnet -and $missingDlls.Count -eq 0
-Write-Host "[SCMeTA2] Python: $python"
-Write-Host "[SCMeTA2] Missing or incompatible packages: $($missing.Count)"
-Write-Host "[SCMeTA2] Optional Thermo RAW reader ready: $rawReady"
+Write-Host "[SCMeTA] Python: $python"
+Write-Host "[SCMeTA] Missing or incompatible packages: $($missing.Count)"
+Write-Host "[SCMeTA] Optional Thermo RAW reader ready: $rawReady"
+function Show-SpectrumBackend {
+    & $python -B -c "from scMM.file._acceleration import native_kernels; print('[SCMeTA] Spectrum backend:', 'C/Cython' if native_kernels() is not None else 'Python')"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not load the spectrum backend. Review the error above.' }
+}
 if ($checkOnly) {
     if ($missing.Count -gt 0 -or -not $packages.scmm) { throw 'Required packages are missing. Run setup_scmm.cmd to install them.' }
-    Write-Host '[SCMeTA2] Check complete; no packages were installed.' -ForegroundColor Green
+    if ($rawReady) {
+        Write-Host "[SCMeTA] Thermo C# reader installed: $(Test-Path -LiteralPath (Join-Path $dllDir 'Scmeta.Raw.dll'))"
+    }
+    Show-SpectrumBackend
+    Write-Host '[SCMeTA] Check complete; no packages were installed.' -ForegroundColor Green
     exit 0
 }
 
@@ -184,13 +193,21 @@ if (-not $rawReady) {
     if (-not $installRaw) { $installRaw = (Read-Host 'Install the RAW reader and accept the license? [y/N]') -match '^[Yy]' }
 }
 if (-not $rawOnly -and $missing.Count -gt 0) {
-    Write-Host "[SCMeTA2] Installing missing packages: $($missing -join ', ')" -ForegroundColor Cyan
+    Write-Host "[SCMeTA] Installing missing packages: $($missing -join ', ')" -ForegroundColor Cyan
     & $python -m pip install --only-binary=:all: --no-binary=matplotlib-venn,upsetplot,dynamicTreeCut @missing
     if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed (exit $LASTEXITCODE). The pip error is shown above." }
 }
+if (-not $rawOnly) {
+    & $python (Join-Path $projectRoot 'scripts\build_spectra.py') --ensure
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Spectrum extension build failed. Setup will continue with the Python implementation.' }
+    & $python (Join-Path $projectRoot 'scripts\build_denoise.py') --ensure
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Native denoising unavailable. Setup will continue with the original filter.' }
+}
 if (-not $rawOnly -and (-not $packages.scmm -or $packages.scmm_version -ne $packages.project_version)) {
-    & $python -m pip install --no-deps --editable $projectRoot
-    if ($LASTEXITCODE -ne 0) { throw "SCMeTA2 installation failed (exit $LASTEXITCODE)." }
+    $buildOptions = @()
+    if ($packages.local_build) { $buildOptions += '--no-build-isolation' }
+    & $python -m pip install @buildOptions --no-deps --editable $projectRoot
+    if ($LASTEXITCODE -ne 0) { throw "SCMeTA installation failed (exit $LASTEXITCODE)." }
 }
 if ($installRaw) {
     if (-not $packages.pythonnet) {
@@ -199,7 +216,7 @@ if ($installRaw) {
     }
     New-Item -ItemType Directory -Path $dllDir -Force | Out-Null
     foreach ($dll in $missingDlls) {
-        Write-Host "[SCMeTA2] Downloading $dll"
+        Write-Host "[SCMeTA] Downloading $dll"
         $destination = Join-Path $dllDir $dll
         $temporary = "$destination.download"
         Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/thermofisherlsms/RawFileReader/main/Libs/Net471/$dll" -OutFile $temporary
@@ -208,7 +225,12 @@ if ($installRaw) {
     & $python -c "from scMM.file.thermo_raw import _load_api; _load_api(); print('Thermo RAW reader ready')"
     if ($LASTEXITCODE -ne 0) { throw 'Thermo RAW reader could not load. Review the traceback above.' }
 }
-& $python -c "import scMM,streamlit; print('SCMeTA2 web environment ready')"
+if ($installRaw -or $rawReady) {
+    & $python -B (Join-Path $projectRoot 'scMM\file\_build_thermo.py') $dllDir
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'The C# reader is unavailable. Thermo RAW files will use the standard reader.' }
+}
+& $python -c "import scMM,streamlit; print('SCMeTA web environment ready')"
 if ($LASTEXITCODE -ne 0) { throw 'Final import check failed. Review the Python traceback above.' }
-Write-Host '[SCMeTA2] Setup completed. Start with start_scmm.cmd.' -ForegroundColor Green
+Show-SpectrumBackend
+Write-Host '[SCMeTA] Setup completed. Start with start_scmm.cmd.' -ForegroundColor Green
 exit 0

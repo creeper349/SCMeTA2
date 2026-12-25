@@ -273,7 +273,8 @@ def render_trends(st, data, terminal):
         if focus is not None and overview is not None:
             row, column, kind = focus
 
-            @st.dialog(f"{panels[row - 1][0]} · {kind}", width="large")
+            from scMM.edit_history import persistent_dialog
+            @persistent_dialog(st, f"{panels[row - 1][0]} · {kind}", width="large")
             def show_panel():
                 st.plotly_chart(enlarged_cluster_panel(overview, row, column), width="stretch",
                                 key="trend_cluster_enlarged")
@@ -286,7 +287,9 @@ def render_trends(st, data, terminal):
         while column in data.var:
             column = f"{destination}_{suffix}"
             suffix += 1
-        data.var[column] = pd.Categorical(labels.reindex(data.var_names))
+        from scMM.edit_history import edit
+        with edit(st, data, "将趋势簇写入 var", var=[column]):
+            data.var[column] = pd.Categorical(labels.reindex(data.var_names))
         st.success(f"趋势簇已写入 {column}。")
     st.download_button(
         "下载趋势聚类结果", curves.join(labels).to_csv().encode("utf-8-sig"), "trend_clusters.csv"

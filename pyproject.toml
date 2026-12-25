@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=64.0", "Cython>=3,<4"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "scMM"
 version = "0.4.0"
-description = "SCMeTA2 · CyESI single-cell mass-spectrometry data processing"
+description = "SCMeTA · CyESI single-cell mass-spectrometry data processing"
 requires-python = ">=3.10"
 authors = [
     {name="SCMeTA2 developers"}
@@ -15,6 +15,7 @@ dependencies = [
     "anndata>=0.10",
     "decorator>=5.1",
     "dynamicTreeCut==0.1.1",
+    "fastobo>=0.13,<0.15",
     "joblib>=1.3",
     "igraph==1.0.0",
     "leidenalg==0.12.0",
@@ -39,7 +40,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 ml = ["imbalanced-learn>=0.13", "shap>=0.48", "skops>=0.12,<1"]
-web = ["streamlit>=1.64,<2", "plotly>=7.1,<8"]
+web = ["streamlit>=1.64,<2", "plotly>=7.1,<8", "psutil>=5.9"]
 thermo = ["pythonnet>=3.0,<4.0"]
 
 [project.scripts]
@@ -53,7 +54,7 @@ exclude = ["build*", "dist*", "packaging*", "tests*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-scMM = ["config/*.json", "locales/*.json", "file/*.ps1", "components/*/*.html", "components/*/*.js", "components/*/LICENSE*"]
+scMM = ["workbench.css", "config/*.json", "locales/*.json", "analysis/*-LICENSE.md", "file/*.ps1", "file/ThermoBatch*.cs", "util/_denoise_native.dll", "file/qe_template.xml", "components/*/*.html", "components/*/*.js", "components/*/LICENSE*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

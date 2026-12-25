@@ -9,20 +9,34 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.4.0"
 NAME = f"SCMeTA2-GUI-{VERSION}"
 SOURCE_VERSIONS = {"0.2.0": "0.2.0", "0.3.0": "0.3.0", "0.3.0-fix": "0.3.0.post1"}
-ROOT_FILES = [".gitignore", "pyproject.toml", "MANIFEST.in", "environment.yml", "README.md",
+ROOT_FILES = [".gitignore", "pyproject.toml", "setup.py", "MANIFEST.in", "environment.yml", "README.md",
               "INSTALL_SCMM_GUI.md", "WINDOWS_SETUP_AND_USAGE_BILINGUAL.md", "ANNOTATION_GUIDE.md",
               "LIPID_NOMENCLATURE.md", f"RELEASE_NOTES_{VERSION}.md", f"UPGRADE_TO_{VERSION}.md",
               "setup_scmm.cmd", "setup_scmm.ps1", "setup_thermo_raw.ps1", "start_scmm.cmd", "start_scmm.ps1",
               "install_with_python.cmd", "install_with_python.ps1", "docs/languages.md", "docs/plugins.md",
+              "scripts/build_spectra.py", "scripts/build_denoise.py", "docs/spectrum_acceleration.md",
               "plugins/SCMM-Palantir.zip", "plugins/SCMM-Pertpy.zip",
               "plugins/scmm_palantir/README.md", "plugins/scmm_pertpy/README.md"]
 
 
 def release_files():
     files = {name: ROOT / name for name in ROOT_FILES}
+    # The Windows installer creates a CPython 3.11 x64 environment.
+    binary = ROOT / "scMM/file/_spectra.cp311-win_amd64.pyd"
+    sources = [binary.parent / f for f in ("_spectra.pyx", "_centroids.pxi", "_overlap.pxi", "_sum_profile.h")]
+    if binary.is_file() and all(src.stat().st_mtime <= binary.stat().st_mtime for src in sources):
+        files[binary.relative_to(ROOT).as_posix()] = binary
+    else:
+        print("No current Windows x64 spectrum binary. Setup will attempt a local build.")
+    native = ROOT / "scMM/util/_denoise_native.dll"
+    sources = [native.parent / name for name in ("_denoise_native.c", "_denoise_step.S", "_denoise_median.h")]
+    for path in sources:
+        files[path.relative_to(ROOT).as_posix()] = path
+    if native.is_file() and all(src.stat().st_mtime <= native.stat().st_mtime for src in sources):
+        files[native.relative_to(ROOT).as_posix()] = native
     for path in (ROOT / "scMM").rglob("*"):
         asset = "components" in path.parts and (path.suffix == ".js" or path.name.startswith("LICENSE"))
-        if path.is_file() and "__pycache__" not in path.parts and (asset or path.suffix in {".py", ".json", ".html", ".ps1"}):
+        if path.is_file() and "__pycache__" not in path.parts and (asset or path.suffix in {".py", ".json", ".html", ".css", ".ps1", ".pyx", ".pxi", ".h", ".cs"}):
             files[path.relative_to(ROOT).as_posix()] = path
     for path in (ROOT / "docs" / "images").glob("*.png"):
         files[path.relative_to(ROOT).as_posix()] = path
@@ -50,15 +64,15 @@ chcp 65001 >nul
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0{directory}\\apply_update.ps1" -Target "%~dp0." %*
 set "SCMM_PATCH_EXIT=%errorlevel%"
 echo.
-if not "%SCMM_PATCH_EXIT%"=="0" echo [SCMeTA2] Update failed with exit code %SCMM_PATCH_EXIT%. Review the error above.
+if not "%SCMM_PATCH_EXIT%"=="0" echo [SCMeTA] Update failed with exit code %SCMM_PATCH_EXIT%. Review the error above.
 pause
 exit /b %SCMM_PATCH_EXIT%
 '''
         manifest = dict(source_version=package_version, source_label=source, target_version=VERSION, release=NAME, files=list(files))
-        readme = f'''# SCMeTA2 {source} → {NAME}
+        readme = f'''# SCMeTA {source} → {NAME}
 
-1. 关闭 SCMeTA2 网页程序及启动终端。
-2. 将本补丁完整解压到原 SCMeTA2 软件目录，使 `apply_patch_{source}.cmd` 与原来的 `start_scmm.cmd` 同级。
+1. 关闭 SCMeTA 网页程序及启动终端。
+2. 将本补丁完整解压到原 SCMeTA 软件目录，使 `apply_patch_{source}.cmd` 与原来的 `start_scmm.cmd` 同级。
 3. 双击 `apply_patch_{source}.cmd`，等待程序更新和依赖检查完成。首次补齐依赖需要联网。
 4. 运行 `start_scmm.cmd`。
 
@@ -66,7 +80,7 @@ exit /b %SCMM_PATCH_EXIT%
 
 如环境配置失败，保留窗口中的错误，处理后重新运行 `setup_scmm.cmd`。可稍后选择安装可选的 Thermo RAW 组件。补丁可重复运行。
 
-Close SCMeTA2, extract the entire patch into the existing software folder, and run `apply_patch_{source}.cmd`. It backs up the previous program, installs the complete updated source, and checks missing/incompatible dependencies. Internet access is needed for dependency installation. Then run `start_scmm.cmd`. Previous settings are in `.scmm-update-backups`.
+Close SCMeTA, extract the entire patch into the existing software folder, and run `apply_patch_{source}.cmd`. It backs up the previous program, installs the complete updated source, and checks missing/incompatible dependencies. Internet access is needed for dependency installation. Then run `start_scmm.cmd`. Previous settings are in `.scmm-update-backups`.
 
 完整说明见更新后的 `UPGRADE_TO_{VERSION}.md`。
 '''

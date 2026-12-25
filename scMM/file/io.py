@@ -1,13 +1,19 @@
 from typing import Literal, Tuple, Dict, Any
-from scipy.signal import find_peaks
+import scipy
 from datetime import datetime
+from itertools import tee
+from concurrent.futures import ThreadPoolExecutor
 import pyopenms as oms
 import pandas as pd
 import numpy as np
 import os
 import logging
 from .thermo_raw import load_thermo_raw
+from ._acceleration import native_kernels
 from .trim import selected_frames
+from .profile import (
+    FrameProfiles, build_orbitrap_grid, is_centroid_scan, orbitrap_fwhm_at_mz, orbitrap_resolution_at_mz,
+)
 from ..util.parallel import batches, ordered_map, worker_count
 
 def load_single_file(
@@ -62,59 +68,6 @@ def load_single_file(
 
     return exp, metadata
 
-def orbitrap_resolution_at_mz(mz: float, resolution_200: float) -> float:
-    return resolution_200 * np.sqrt(200.0 / mz)
-
-def orbitrap_fwhm_at_mz(mz: float, resolution_200: float) -> float:
-    return mz / orbitrap_resolution_at_mz(mz, resolution_200)
-
-
-def is_centroid_scan(spectrum, resolution_200):
-    kind = spectrum.getType()
-    if kind == oms.SpectrumSettings.SpectrumType.UNKNOWN and spectrum.size():
-        kind = oms.PeakTypeEstimator().estimateType(spectrum)
-        if kind == oms.SpectrumSettings.SpectrumType.UNKNOWN:
-            # Short mzXML scans sometimes carry neither a type nor enough samples
-            # for OpenMS to classify. Isolated ions have no sampled peak shoulders.
-            mz = spectrum.get_peaks()[0]
-            if not spectrum.isSorted():
-                mz = np.sort(mz)
-            widths = orbitrap_fwhm_at_mz((mz[1:] + mz[:-1]) / 2, resolution_200)
-            return bool(np.all(np.diff(mz) > 3 * widths))
-    return kind == oms.SpectrumSettings.SpectrumType.CENTROID
-
-def build_orbitrap_grid(
-    mz_range=(100.0, 1000.0),
-    resolution_200: float = 70000.0,
-    points_per_fwhm: float = 5.0,
-) -> np.ndarray:
-
-    mz_min, mz_max = map(float, mz_range)
-    if mz_min <= 0 or mz_max <= mz_min:
-        raise ValueError("Invalid mz_range.")
-    if resolution_200 <= 0:
-        raise ValueError("resolution_200 must be positive.")
-    if points_per_fwhm <= 0:
-        raise ValueError("points_per_fwhm must be positive.")
-
-    grid = [mz_min]
-    mz = mz_min
-    while mz < mz_max:
-        dm = orbitrap_fwhm_at_mz(mz, resolution_200) / points_per_fwhm
-        if dm <= 0 or not np.isfinite(dm):
-            raise ValueError("Invalid grid spacing encountered.")
-        mz = mz + dm
-        grid.append(mz)
-
-    grid = np.asarray(grid, dtype=np.float64)
-    if grid[-1] > mz_max:
-        grid[-1] = mz_max
-    elif grid[-1] < mz_max:
-        grid = np.append(grid, mz_max)
-
-    return grid
-
-
 def _prepare_sorted_unique_peaks(mz: np.ndarray, inten: np.ndarray):
 
     mz = np.asarray(mz, dtype=np.float64)
@@ -142,6 +95,12 @@ def _prepare_sorted_unique_peaks(mz: np.ndarray, inten: np.ndarray):
 
     return mz, inten
 
+def _native_arrays(mz, inten):
+    return (isinstance(mz, np.ndarray) and isinstance(inten, np.ndarray)
+            and mz.dtype == np.float64 and inten.dtype == np.float32
+            and mz.flags.c_contiguous and inten.flags.c_contiguous)
+
+
 def sum_spec(
     exp: oms.MSExperiment,
     mz_range=(100.0, 1000.0),
@@ -158,81 +117,88 @@ def sum_spec(
     frame_ids=None,
     progress_callback=None,
     parallel_workers=1,
+    centroid_profile=None,
+    backend="auto",
 ):
 
+    kernels = native_kernels(backend)
     mz_min, mz_max = map(float, mz_range)
     mz_grid = build_orbitrap_grid(mz_range=(mz_min, mz_max), resolution_200=resolution_200,
                                    points_per_fwhm=points_per_fwhm)
     frames = selected_frames(exp, ms_level=ms_level, include_ms2=include_ms2, rt_range=rt_range,
                              frame_range=frame_range, frame_ids=frame_ids)
+    profiles = FrameProfiles(mz_range, resolution_200, centroid_profile, lockmass_factors)
+    frames = profiles.selected(frames)
     total = len(frame_ids) if frame_ids is not None else exp.getNrSpectra() if progress_callback else 0
     step = max(total // 100, 1)
     workers = worker_count(parallel_workers)
 
+    acc = np.zeros_like(mz_grid, dtype=np.float64)
+
+    def samples():
+        for frame_id, spec, centroid in frames:
+            try:
+                mz, inten = profiles.samples(frame_id, spec, centroid)
+                yield centroid, mz, inten
+            except Exception as error:
+                if hasattr(error, "add_note"):
+                    error.add_note(f"Spectrum summation · frame_id={frame_id} · {spec.getNativeID()}")
+                raise
+
     def accumulate(selected):
-        acc = np.zeros_like(mz_grid, dtype=np.float64)
-        total_spectra = 0
-        for frame_id, spec in selected:
-            mz, inten = spec.get_peaks()
-            mz, inten = _prepare_sorted_unique_peaks(mz, inten)
-
-            if mz.size == 0:
+        used = 0
+        for centroid, mz, inten in selected:
+            if not centroid:
+                if kernels is not None and _native_arrays(mz, inten):
+                    count = kernels.add_profile(mz, inten, mz_grid, acc, zero_outside)
+                    if count >= 0:
+                        used += count
+                        continue
+                mz, inten = _prepare_sorted_unique_peaks(mz, inten)
+            if not mz.size or mz[-1] < mz_min or mz[0] > mz_max:
                 continue
-            if lockmass_factors is not None:
-                mz = mz / lockmass_factors.get(frame_id, 1.0)
-
-            if mz[-1] < mz_min or mz[0] > mz_max:
-                continue
-
-            if lockmass_factors is not None and is_centroid_scan(spec, resolution_200):
-                # Distribute each centroid between its two grid points. This preserves
-                # intensity and the first mass moment without bridging gaps between ions.
-                inside = (mz >= mz_min) & (mz <= mz_max)
-                mass, height = mz[inside], inten[inside]
-                right = np.clip(np.searchsorted(mz_grid, mass), 1, len(mz_grid) - 1)
-                weight = (mass - mz_grid[right - 1]) / (mz_grid[right] - mz_grid[right - 1])
-                np.add.at(acc, right - 1, height * (1 - weight))
-                np.add.at(acc, right, height * weight)
-                total_spectra += 1
-                continue
-
-            if zero_outside:
-                interp_inten = np.interp(
-                    mz_grid,
-                    mz,
-                    inten,
-                    left=0.0,
-                    right=0.0
-                )
+            if mz is mz_grid:
+                acc[:] += inten
+            elif zero_outside:
+                acc[:] += np.interp(mz_grid, mz, inten, left=0., right=0.)
             else:
-                interp_inten = np.interp(mz_grid, mz, inten)
+                acc[:] += np.interp(mz_grid, mz, inten)
+            used += 1
+        return used
 
-            acc += interp_inten
-            total_spectra += 1
-        return acc, total_spectra
-
-    if workers == 1:
+    if workers == 1 or not hasattr(kernels, "ScanBatch"):
         def tracked_frames():
-            for position, frame in enumerate(frames, 1):
+            for position, frame in enumerate(samples(), 1):
                 if progress_callback is not None and position % step == 0:
                     progress_callback(position / total)
                 yield frame
 
-        acc, total_spectra = accumulate(tracked_frames())
+        total_spectra = accumulate(tracked_frames())
     else:
-        def sum_batch(batch):
-            result, count = accumulate(batch)
-            return result, count, len(batch)
-
-        acc = np.zeros_like(mz_grid, dtype=np.float64)
-        total_spectra = 0
-        processed = 0
-        for partial, count, scanned in ordered_map(sum_batch, batches(frames, 24), workers):
-            acc += partial
-            total_spectra += count
-            processed += scanned
-            if progress_callback is not None:
-                progress_callback(processed / total)
+        # Only the producer reads RAW handles. While it reads the next block,
+        # each tile accumulates the current scans in acquisition order.
+        width = (len(acc) + workers - 1) // workers
+        tiles = [slice(i, i + width) for i in range(0, len(acc), width)]
+        total_spectra = processed = 0
+        pending = []
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scmm-sum") as pool:
+            for batch in batches(samples(), 32):
+                scans = kernels.ScanBatch((x, y) if not centroid and _native_arrays(x, y) else None
+                                          for centroid, x, y in batch)
+                used = scans.prepare_sum(mz_grid)
+                for task in pending:
+                    task.result()
+                pending = []
+                if used < 0:
+                    used = accumulate(batch)
+                elif used:
+                    pending = [pool.submit(scans.add_tile, mz_grid[t], acc[t], zero_outside) for t in tiles]
+                total_spectra += used
+                processed += len(batch)
+                if progress_callback is not None:
+                    progress_callback(processed / total)
+            for task in pending:
+                task.result()
 
     if total_spectra == 0:
         levels = f"MS{ms_level}/MS2" if include_ms2 else f"MS{ms_level}"
@@ -242,13 +208,16 @@ def sum_spec(
 
     spec_out = oms.MSSpectrum()
     spec_out.setMSLevel(ms_level)
+    spec_out.setType(oms.SpectrumSettings.SpectrumType.PROFILE)
+    spec_out.setMetaValue("centroid_frames", profiles.centroid_count)
+    spec_out.setMetaValue("profile_frames", profiles.profile_count)
     spec_out.setRT(0.0)
     intensity_dtype = np.dtype(intensity_dtype)
     if intensity_dtype.kind != "f":
         raise TypeError("intensity_dtype must be a floating-point dtype.")
 
     spec_out.set_peaks((
-        mz_grid.astype(np.float64, copy=False),
+        mz_grid.copy(),  # pyOpenMS 3.6 requires a writable buffer.
         out_intensity.astype(intensity_dtype, copy=False)
     ))
 
@@ -309,6 +278,7 @@ def extract_peaks(
     centroid_intensity_mode: str = "apex",
     mass_divisor: float = 1.0,
     match_ranges: np.ndarray | None = None,
+    backend="auto",
 ) -> Tuple[np.ndarray, np.ndarray]:
 
     # m/z values remain float64 by default because centroid locations and ppm
@@ -319,7 +289,7 @@ def extract_peaks(
     if intensity_dtype.kind != "f" or mz_dtype.kind != "f":
         raise TypeError("dtype and mz_dtype must be floating-point dtypes.")
 
-    masses, intensities = spec.get_peaks()
+    masses, intensities = spec if isinstance(spec, tuple) else spec.get_peaks()
     mz = np.asarray(masses, dtype=mz_dtype)
     if mass_divisor != 1.0:
         mz = mz / mass_divisor
@@ -339,11 +309,12 @@ def extract_peaks(
 
     prom = None
     if prominence_ratio is not None:
-        if intensity.size == 0 or np.max(intensity) <= 0:
+        maximum = np.max(intensity)
+        if maximum <= 0:
             return np.array([], dtype=mz_dtype), np.array([], dtype=intensity_dtype)
-        prom = np.max(intensity) * prominence_ratio
+        prom = maximum * prominence_ratio
 
-    peak_idx, _ = find_peaks(
+    peak_idx, _ = scipy.signal.find_peaks(
         intensity,
         prominence=prom,
         distance=distance
@@ -362,6 +333,19 @@ def extract_peaks(
     if match_ranges is not None:
         positions = _targeted_peak_positions(mz, intensity, peak_idx, match_ranges, resolution_200,
                                             window_fwhm_factor)
+
+    kernels = native_kernels(backend)
+    if (kernels is not None and method == "centroid" and mz_dtype == np.float64
+            and centroid_intensity_mode in ("apex", "sum") and mz[0] > 0
+            and np.isfinite(mz).all() and np.isfinite(intensity).all()
+            and np.isfinite(resolution_200) and resolution_200 > 0 and np.isfinite(window_fwhm_factor)):
+        if match_ranges is None:
+            positions = np.arange(len(peak_idx), dtype=np.intp)
+        centers, heights = kernels.centroid_heights(
+            np.ascontiguousarray(mz), np.ascontiguousarray(intensity), peak_idx, positions,
+            resolution_200, window_fwhm_factor, centroid_intensity_mode == "sum",
+        )
+        return centers, heights.astype(intensity_dtype, copy=False)
 
     for peak_number in positions:
         i = peak_idx[peak_number]
@@ -524,7 +508,14 @@ def align_frame(
         centroid_match="legacy_max",
         reuse_file_centroids=False,
         raw_centroid_peaks=None,
+        overlap_deconvolution=False,
+        overlap_distance_fwhm=2.,
+        overlap_interference_mz="",
         parallel_workers=1,
+        centroid_profile=None,
+        mz_range=None,
+        overlap_settings=None,
+        backend="auto",
         **kwargs
     ):
     """Align selected spectral frames to a target m/z list.
@@ -541,6 +532,8 @@ def align_frame(
         MS level to align.
     parallel_workers : int, default=1
         Worker threads for scan batches. Use 0 for all available logical CPUs.
+    backend : {"auto", "native", "python"}
+        Use the optional compiled kernels when available or force the original implementation.
     aggregate : {"sum", "max"}, default="max"
         Rule used when multiple extracted peaks map to the same target.
     dtype : numpy dtype, default=np.float32
@@ -566,8 +559,13 @@ def align_frame(
     The returned DataFrame preserves the historical API.
     Centroid calculations are limited to peaks that could match a target.
     ``extraction_method`` selects centroid matching, profile interpolation, or
-    independent ppm windows on the acquired samples. Gaussian sigma is a
+    independent ppm windows. Acquired centroids are first reconstructed with
+    the same settings and mass range as the summed spectrum. Gaussian sigma is a
     fraction of the ppm half-width, and weights are truncated at that window.
+    Optional fixed-mass fitting overrides overlapping columns with Profile peak
+    heights. Pass fitting options from scMM.overlap_settings.FIT_DEFAULTS in
+    overlap_settings or as keyword arguments. Explicit keywords take precedence.
+    NaN denotes an unavailable or unresolved measurement.
     """
 
     intensity_dtype = np.dtype(dtype)
@@ -607,12 +605,21 @@ def align_frame(
         if ppm >= 1e6:
             match_ranges = np.array([[match_ranges[:, 0].min(), match_ranges[-1, 1]]])
 
+    if mz_range is None:
+        mz_range = (targets_sorted[0] * .99, targets_sorted[-1] * 1.01)
+    profiles = FrameProfiles(mz_range, resolution, centroid_profile, lockmass_factors)
     spectra = selected_frames(exp, ms_level=ms_level, include_ms2=include_ms2, rt_range=rt_range, frame_range=frame_range)
     if extraction_method != "centroid":
         raw_centroid_peaks = None
     if out is not None or rt_range is not None or not hasattr(exp, "getNrSpectra"):
-        spectra = list(spectra)
-        capacity = len(spectra)
+        if hasattr(exp, "iter_spectra"):
+            # Count selected metadata without retaining lazy Profile blocks for the entire run.
+            capacity = sum(1 for _ in spectra)
+            spectra = selected_frames(exp, ms_level=ms_level, include_ms2=include_ms2,
+                                      rt_range=rt_range, frame_range=frame_range)
+        else:
+            spectra = list(spectra)
+            capacity = len(spectra)
     else:
         capacity = exp.getNrSpectra()
         if frame_range is not None:
@@ -648,38 +655,54 @@ def align_frame(
         # np.zeros-based implementation.
         X.fill(0)
 
-    def align_one(row_idx, frame_id, spec, stored_peaks):
-        divisor = 1.0 if lockmass_factors is None else lockmass_factors.get(frame_id, 1.0)
-        if extraction_method != "centroid":
-            mz, inten = spec.get_peaks()
-            if not mz.size:
-                return
-            if extraction_method == "linear" and is_centroid_scan(spec, resolution):
-                raise ValueError(f"Profile interpolation requires profile spectra (frame {frame_id} is centroided).")
-            if divisor != 1.:
-                mz = mz / divisor
-            if not spec.isSorted():
-                order_by_mass = np.argsort(mz, kind="stable")
-                mz, inten = mz[order_by_mass], inten[order_by_mass]
-            if extraction_method == "linear":
-                X[row_idx] = np.interp(targets, mz, inten, left=0., right=0.)
-            else:
-                X[row_idx] = _window_signal(mz, inten, targets, half_width, limits, window_reduction,
-                                            gaussian_sigma_fraction, intensity_dtype)
-            return
-        if stored_peaks is None and (
-            (lockmass_factors is not None and is_centroid_scan(spec, resolution))
-            or ((reuse_file_centroids or centroid_match == "nearest")
-                and spec.getType() == oms.SpectrumSettings.SpectrumType.CENTROID)
-        ):
-            stored_peaks = spec.get_peaks()
+    kernels = native_kernels(backend)
+    fast_rows = (kernels is not None and intensity_dtype == np.float32 and mz_dtype == np.float64
+                 and X.flags.c_contiguous and np.isfinite(targets).all())
+    if extraction_method == "window":
+        sample_mode = {"sum": 1, "max": 2, "bartlett": 3, "gaussian": 4}[window_reduction]
+        fast_rows = fast_rows and np.all(half_width > 0) and np.all(np.diff(limits[0][order]) >= 0)
+    else:
+        sample_mode = 0
+    selected = profiles.selected(spectra)
+    overlap = None
+    if overlap_deconvolution:
+        from .eic_overlap import OverlapPlan
+        from ..overlap_settings import FIT_DEFAULTS
+
+        options = dict(overlap_settings or {})
+        options.update({name: kwargs[name] for name in FIT_DEFAULTS if name in kwargs})
+        calibration, selected = tee(selected)
+        overlap = OverlapPlan(targets, overlap_interference_mz, resolution, float(overlap_distance_fwhm),
+                              calibration, options, backend=backend)
+        del calibration
+        if len(overlap.columns) == n_targets:
+            raw_centroid_peaks = None
+
+    def align_one(row_idx, stored_peaks, samples, unsorted):
         if stored_peaks is not None:
             mz, inten = stored_peaks
-            if divisor != 1.:
-                mz = mz / divisor
         else:
+            mz, inten = samples
+            if not mz.size:
+                return
+            if extraction_method != "centroid":
+                if unsorted:
+                    order_by_mass = np.argsort(mz, kind="stable")
+                    mz, inten = mz[order_by_mass], inten[order_by_mass]
+                if (fast_rows and mz.dtype == np.float64 and inten.dtype == np.float32
+                        and mz.flags.c_contiguous and inten.flags.c_contiguous
+                        and kernels.profile_eic(mz, inten, targets_sorted, order, ppm if sample_mode else 0.,
+                                                sample_mode, gaussian_sigma_fraction if sample_mode == 4 else 1.,
+                                                X[row_idx])):
+                    return
+                if extraction_method == "linear":
+                    X[row_idx] = np.interp(targets, mz, inten, left=0., right=0.)
+                else:
+                    X[row_idx] = _window_signal(mz, inten, targets, half_width, limits, window_reduction,
+                                                gaussian_sigma_fraction, intensity_dtype)
+                return
             mz, inten = extract_peaks(
-                spec, dtype=dtype, mz_dtype=mz_dtype, mass_divisor=divisor,
+                (mz, inten), dtype=dtype, mz_dtype=mz_dtype,
                 prominence_ratio=kwargs.get("prominence_ratio", None),
                 distance=kwargs.get("distance", 3),
                 method=kwargs.get("method", "centroid"),
@@ -687,6 +710,7 @@ def align_frame(
                 window_fwhm_factor=kwargs.get("window_fwhm_factor", 1.0),
                 centroid_intensity_mode=kwargs.get("centroid_intensity_mode", "apex"),
                 match_ranges=match_ranges,
+                backend=backend,
             )
 
         if mz.size == 0:
@@ -694,6 +718,11 @@ def align_frame(
 
         mz = np.asarray(mz, dtype=mz_dtype)
         inten = np.asarray(inten, dtype=intensity_dtype)
+
+        if (fast_rows and centroid_match == "nearest" and mz.flags.c_contiguous and inten.flags.c_contiguous
+                and kernels.sorted_masses(mz)):
+            kernels.nearest(mz, inten, targets_sorted, order, ppm, X[row_idx])
+            return
 
         if mz.size >= 2 and np.any(np.diff(mz) < 0):
             idx = np.argsort(mz)
@@ -754,34 +783,92 @@ def align_frame(
         else:
             raise ValueError("aggregate must be 'sum' or 'max'")
 
+    inline = None
+    if (raw_centroid_peaks is not None and centroid_match == "nearest" and overlap is None
+            and not profiles.factors and intensity_dtype == np.float32 and mz_dtype == np.float64
+            and hasattr(exp, "inline_reference")):
+        inline = exp.inline_reference(targets, ppm)
+
+    fitting = overlap is not None and bool(overlap.groups)
+
     def frame_rows():
-        for row_idx, (frame_id, spec) in enumerate(spectra):
-            rt_list.append(spec.getRT())
-            frame_ids.append(frame_id)
-            native_ids.append(spec.getNativeID())
-            ms_levels.append(spec.getMSLevel())
-            if collect_tic:
-                tics.append(spec.calculateTIC())
-            # Read from the RAW handle before dispatching rows to worker threads.
-            stored_peaks = None
-            if raw_centroid_peaks is not None and spec.metaValueExists("thermo_scan_number"):
-                stored_peaks = raw_centroid_peaks(int(spec.getMetaValue("thermo_scan_number")))
-            yield row_idx, frame_id, spec, stored_peaks
+        for row_idx, (frame_id, spec, centroid) in enumerate(selected):
+            try:
+                rt_list.append(spec.getRT())
+                frame_ids.append(frame_id)
+                native_ids.append(spec.getNativeID())
+                ms_levels.append(spec.getMSLevel())
+                if collect_tic:
+                    tics.append(spec.calculateTIC())
+                # Resolve all lazy Profile blocks and file handles on the producer.
+                stored = samples = None
+                raw = fitting and not centroid and ms_levels[-1] == 1
+                if inline is None:
+                    if not centroid and raw_centroid_peaks is not None and spec.metaValueExists("thermo_scan_number"):
+                        stored = raw_centroid_peaks(int(spec.getMetaValue("thermo_scan_number")))
+                        divisor = profiles.factors.get(frame_id, 1.)
+                        if stored is not None and divisor != 1.:
+                            stored = stored[0] / divisor, stored[1]
+                    if raw or (stored is None and (not fitting or len(overlap.columns) < n_targets)):
+                        samples = profiles.samples(frame_id, spec, centroid)
+                unsorted = (raw or (not centroid and extraction_method != "centroid")) and not spec.isSorted()
+            except Exception as error:
+                if hasattr(error, "add_note"):
+                    error.add_note(f"EIC ({extraction_method}) · frame_id={frame_id} · {spec.getNativeID()}")
+                raise
+            yield row_idx, frame_id, stored, samples, raw, unsorted
+
+    def align_row(row):
+        i, frame, stored, samples, raw, unsorted = row
+        try:
+            if inline is not None:
+                X[i] = inline[frame]
+                return
+            if not fitting or len(overlap.columns) < n_targets:
+                align_one(i, stored, samples, unsorted)
+            if fitting:
+                mz, signal = samples if raw else (None, None)
+                if raw and unsorted:
+                    permutation = np.argsort(mz, kind="stable")
+                    mz, signal = mz[permutation], signal[permutation]
+                overlap.apply(frame, mz, signal, X[i])
+        except Exception as error:
+            if hasattr(error, "add_note"):
+                error.add_note(f"EIC ({extraction_method}) · frame_id={frame} · {native_ids[i]}")
+            raise
 
     workers = worker_count(parallel_workers)
     step = max(capacity // 100, 1)
-    if workers == 1:
+    if workers == 1 or inline is not None:
         for row in frame_rows():
             if progress_callback is not None and row[0] % step == 0:
                 progress_callback(row[0] / capacity)
-            align_one(*row)
+            align_row(row)
     else:
-        def align_batch(batch):
-            for row in batch:
-                align_one(*row)
-            return batch[-1][0] + 1
+        mode = -1 if extraction_method == "centroid" else sample_mode
+        use_batch = (fast_rows and hasattr(kernels, "ScanBatch") and not fitting
+                     and (mode >= 0 or (centroid_match == "nearest" and raw_centroid_peaks is not None)))
 
-        for done in ordered_map(align_batch, batches(frame_rows(), 24), workers):
+        def pair(row):
+            peaks = row[2] if mode < 0 else row[3]
+            if peaks is not None and not row[5] and _native_arrays(*peaks):
+                return peaks
+            return None
+
+        def align_batch(batch):
+            start, end = batch[0][0], batch[-1][0] + 1
+            if use_batch:
+                scans = kernels.ScanBatch(pair(row) for row in batch)
+                fallback = scans.eic(targets_sorted, order, ppm if mode else 0., mode,
+                                     gaussian_sigma_fraction if mode == 4 else 1., X[start:end])
+                for index in fallback:
+                    align_row(batch[index])
+            else:
+                for row in batch:
+                    align_row(row)
+            return end
+
+        for done in ordered_map(align_batch, batches(frame_rows(), 64 if use_batch else 24), workers):
             if progress_callback is not None:
                 progress_callback(done / capacity)
 
@@ -804,4 +891,9 @@ def align_frame(
     if collect_tic:
         rt_df["tic"] = tics
 
+    rt_df.attrs.update(centroid_frames=profiles.centroid_count, profile_frames=profiles.profile_count)
+    if overlap is not None:
+        if overlap.groups and not profiles.profile_count:
+            raise ValueError("重叠峰联合定量需要原始 MS1 Profile 数据。请提供 Profile 文件或关闭联合定量。")
+        rt_df.attrs["eic_overlap"] = overlap.diagnostics()
     return df, rt_df

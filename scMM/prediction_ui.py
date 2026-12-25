@@ -6,6 +6,7 @@ import json
 import numpy as np
 import pandas as pd
 
+from scMM.ui_layout import section
 from .analysis.prediction import dump_model, fitted_bundle, load_model, predict_cells
 from .i18n import tr
 
@@ -123,7 +124,7 @@ def _feature_importance_view(st, analyzer):
         st.caption(f"当前成分或类别：{column}")
     figure = feature_bars(values, labels, title=title, axis_title=axis_title, top=top, error=error)
     _plotly_with_export(st, figure, "ml_feature_importance")
-    with st.expander("完整特征重要性表"):
+    with section(st, "完整特征重要性表"):
         ordered = table.iloc[np.argsort(-np.abs(values), kind="stable")]
         st.dataframe(ordered)
         st.download_button("下载特征重要性 CSV", ordered.to_csv().encode("utf-8-sig"), "feature_importance.csv",
@@ -134,7 +135,7 @@ def _plsda_permutation_view(st, result):
     from .plot.linear import permutation_figure
     from .webapp import _plotly_with_export
 
-    with st.expander("PLS-DA 置换检验", expanded=True):
+    with section(st, "PLS-DA 置换检验"):
         modes = {
             "cells": "在训练细胞之间置换标签。",
             "groups": "以训练组为单位交换标签，每组内的细胞使用同一标签。",
@@ -154,9 +155,7 @@ def training_report(st, analyzer, terminal):
     from .webapp import _execute
     from sklearn.metrics import classification_report
 
-    with st.expander(
-        "交叉验证与独立测试集" if analyzer.has_holdout_ else "交叉验证与折外预测", expanded=True
-    ):
+    with section(st, "交叉验证与独立测试集" if analyzer.has_holdout_ else "交叉验证与折外预测"):
         st.dataframe(
             pd.DataFrame(analyzer.result_["cv_metrics"]).T.rename_axis("CV").reset_index(), hide_index=True
         )
@@ -201,7 +200,7 @@ def training_report(st, analyzer, terminal):
         _feature_importance_view(st, analyzer)
     if hasattr(analyzer, "plsda_permutation_"):
         _plsda_permutation_view(st, analyzer.plsda_permutation_)
-    with st.expander("模型解释与保存"):
+    with section(st, "模型解释与保存"):
         repeats = st.number_input("置换重要性重复次数", 1, 30, 5, key="ml_perm_repeats")
         if st.button(
             "计算测试集置换重要性",
@@ -251,7 +250,7 @@ def prediction_panel(st, data, analyzer, terminal):
     from .file.data import CyESIData
     from .webapp import _execute
 
-    with st.expander("加载模型与预测"):
+    with section(st, "加载模型与预测"):
         source = st.radio(
             "预测模型来源",
             ["已训练模型", "导入模型"],
@@ -346,5 +345,7 @@ def prediction_panel(st, data, analyzer, terminal):
                     "预测类别 obs 列", value="predicted_" + bundle["target"], key="ml_pred_dest"
                 ).strip()
                 if st.button("保存预测类别", disabled=not dest or dest in data.obs, key="ml_store"):
-                    data.obs[dest] = pd.Categorical(frame.prediction.reindex(data.obs_names))
+                    from scMM.edit_history import edit
+                    with edit(st, data, "保存预测类别", obs=[dest]):
+                        data.obs[dest] = pd.Categorical(frame.prediction.reindex(data.obs_names))
                     st.success("已保存预测类别。")

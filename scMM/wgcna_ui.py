@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 
+from scMM.ui_layout import section
 from scMM.analysis.wgcna import module_trait_associations, run_wgcna, save_wgcna, scan_wgcna, wgcna_feature_mask
 from scMM.plot.wgcna import dendrogram_figure, matrix_figure, module_summary_figure, network_figure, power_figure, redraw_dendrogram
 
@@ -69,7 +70,7 @@ def render_wgcna(st, data, terminal):
     from scMM.webapp import _execute, _parameter, _plotly_with_export, _var_labels
 
     result = data.uns.get("wgcna")
-    with st.expander("WGCNA 参数", expanded=result is None):
+    with section(st, "WGCNA 参数"):
         sample_keys = ["", *data.obs.columns.astype(str)]
         cells = data.cell_keep_mask()
         default_sample = "source_file" if "source_file" in data.obs and data.obs.loc[cells, "source_file"].nunique() >= 4 else ""
@@ -132,7 +133,7 @@ def render_wgcna(st, data, terminal):
             st.button("将此 β 应用于建网", key="wgcna_apply_beta",
                       on_click=lambda: st.session_state.update(wgcna_power=st.session_state.wgcna_preview_beta))
             _plotly_with_export(st, power_figure(diag, {"power": use_beta, "r2_target": r2_target}), "wgcna_power_scan")
-            with st.expander("软阈值诊断数值"):
+            with section(st, "软阈值诊断数值"):
                 st.dataframe(diag, hide_index=True, width="stretch")
         if st.button("运行 WGCNA", key="wgcna_run", type="primary", disabled=n < 3):
             def compute(progress):
@@ -236,7 +237,7 @@ def render_wgcna(st, data, terminal):
     elif view == "模块概览" and scores.shape[1]:
         _plotly_with_export(st, module_summary_figure(result["modules"]), "wgcna_modules")
 
-    with st.expander("WGCNA 结果表"):
+    with section(st, "WGCNA 结果表"):
         summary = table.assign(feature_label=names).rename_axis("feature_id").reset_index()
         st.dataframe(result["modules"], width="stretch")
         st.dataframe(summary, hide_index=True, width="stretch")

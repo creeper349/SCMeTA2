@@ -34,6 +34,12 @@ def annotation_isotope_mask(data):
     return pd.to_numeric(data.var.get("isotope_order", pd.Series(0, index=data.var_names)), errors="coerce").fillna(0).gt(0)
 
 
+def annotated_names(names):
+    empty = {"", "nan", "none", "null", "<na>", "n/a", "-", "unknown", "unidentified", "unannotated",
+             "未注释", "未鉴定", "未匹配", "isotope", "同位素"}
+    return ~names.fillna("").astype(str).str.strip().str.casefold().isin(empty)
+
+
 def compound_records(data, *, table=None, name_key=None, category_key=None, accepted_only=True, split_names=True):
     if table is not None:
         records = table.loc[~table["is_isotope"].astype(bool) & table["match_level"].isin(["MS1", "MS/MS"])].copy()
@@ -50,9 +56,7 @@ def compound_records(data, *, table=None, name_key=None, category_key=None, acce
     records = records.loc[~records["feature_id"].map(flags).fillna(False)].copy()
     records["name"] = records["name"].fillna("").astype(str).str.strip()
     records["category"] = records["category"].fillna("").astype(str).str.strip().replace("", "Unclassified")
-    empty_names = {"", "nan", "none", "null", "<na>", "n/a", "-", "unknown", "unidentified", "unannotated",
-                   "未注释", "未鉴定", "未匹配", "isotope", "同位素"}
-    return records.loc[~records["name"].str.casefold().isin(empty_names)].drop_duplicates()
+    return records.loc[annotated_names(records["name"])].drop_duplicates()
 
 
 def annotation_membership(features, records):

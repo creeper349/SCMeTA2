@@ -5,12 +5,14 @@ import tempfile
 import numpy as np
 import pandas as pd
 
+from scMM.ui_layout import section
 from scMM.analysis.annotation import (
     ADDUCTS, accept_annotations, annotate_features, annotation_report, collect_msms,
     deisotope_features, export_annotations, load_annotation_database,
     sync_isotope_flags, write_annotations, standardize_lipid_annotations,
 )
 from scMM.util.annotation import DEFAULT_ADDUCTS_POS, DEFAULT_ADDUCTS_NEG
+from scMM.edit_history import draft_editor, edit, persistent_dialog
 
 
 def _invalidate_group_sets(st):
@@ -22,7 +24,7 @@ def _var_mapping_editor(st, fields, *, key, defaults, prefix=""):
     from scMM.analysis.annotation_tools import validate_var_mapping
     rows = pd.DataFrame({"write": [field in defaults for field in fields], "source": fields,
                          "target": [defaults.get(field, f"{prefix}{field}") for field in fields]})
-    edited = st.data_editor(rows, hide_index=True, use_container_width=True, disabled=["source"], key=key,
+    edited = draft_editor(st, rows, title="注释字段映射", hide_index=True, use_container_width=True, disabled=["source"], key=key,
                             height=330,
                             column_config={"write": st.column_config.CheckboxColumn("写入", required=True),
                                            "source": st.column_config.TextColumn("来源字段 / 列", width="medium"),
@@ -60,10 +62,10 @@ def _path_input(st, label, key, *, multiple=False, types=None):
                 st.session_state[f"ann_path_{key}"] = "\n".join(selected) if multiple else selected
         except Exception as exc:
             st.error(f"无法打开本机选择器：{exc}")
-    left, right = st.columns([5, 1])
-    right.button("选择文件", key=f"ann_browse_{key}", on_click=browse)
-    widget = left.text_area if multiple else left.text_input
+    row = st.container(horizontal=True, vertical_alignment="bottom")
+    widget = row.text_area if multiple else row.text_input
     path = widget(label, key=f"ann_path_{key}", help="本机文件路径；多个文件每行一个，也可在下方一次上传。")
+    row.button("选择文件", key=f"ann_browse_{key}", on_click=browse)
     uploaded = st.file_uploader(f"上传{label}", type=types, accept_multiple_files=multiple, key=f"ann_upload_{key}")
     return path, uploaded
 
@@ -101,6 +103,13 @@ _COLUMNS = [
 ]
 
 
+def _isotope_edit(st, data, features):
+    table = data.uns.get("annotation", {}).get("table")
+    ids = table.index[table["feature_id"].isin(features)] if table is not None else []
+    return edit(st, data, "同位素标记", var=["annotation_isotope", "feature_keep_annotation_isotope"],
+                annotation=(ids, ["is_isotope", "accepted", "match_level"]), order=True)
+
+
 def apply_table_edit(data, table, row_id, column, value):
     if column == "is_isotope":
         feature = table.at[row_id, "feature_id"]
@@ -121,7 +130,9 @@ def apply_table_edit(data, table, row_id, column, value):
 
 def _dynamic_table(st, data, table, *, scroll_to=None):
     from scMM.i18n import tr
+    from scMM.table_clipboard import clipboard_tsv, register_table_assets, selection_bounds
     import streamlit.components.v1 as components
+    register_table_assets()
     component = components.declare_component("scmm_annotation_table", path=str(Path(__file__).with_name("components") / "annotation_table"))
     row = st.session_state.get("ann_table_row", 0)
     row = min(row, max(0, len(table) - 1))
@@ -130,29 +141,43 @@ def _dynamic_table(st, data, table, *, scroll_to=None):
     columns = [dict(key=k, label=tr(label), width=width, editable=k in {"name", "formula", "category", "adduct", "database_id"}) for k, label, width in _COLUMNS]
     event = component(dataset=str(id(data)), total=len(table), row=row, columns=columns, records=records,
                       labels={"locate": tr("点击定位叠加谱中的特征峰"), "mirror": tr("MS/MS 对比"),
-                              "status": tr("滚动加载 · 文本修改后按 Enter 或移开焦点保存")},
+                              "status": tr("双击编辑文本，按 Enter 保存 · 拖选区域后按 Ctrl+C 复制")},
                       selected_feature=st.session_state.get("ann_spectrum_feature"),
                       scroll_to=scroll_to,
+                      clipboard=st.session_state.pop("ann_clipboard", None),
                       key=f"ann_table_{id(data)}", default=None)
     if event and event.get("event_id") != st.session_state.get("ann_last_event"):
         st.session_state.ann_last_event = event["event_id"]
         st.session_state.ann_table_row = event.get("row", row)
         if event["action"] == "edit":
-            apply_table_edit(data, table, event["id"], event["column"], event["value"])
+            row_id, field = event["id"], event["column"]
+            columns = ["name", "report_level"] if field == "name" else [field]
+            transaction = (_isotope_edit(st, data, [table.at[row_id, "feature_id"]]) if field == "is_isotope"
+                           else edit(st, data, "编辑注释", annotation=([row_id], columns)))
+            with transaction:
+                apply_table_edit(data, table, row_id, field, event["value"])
             _invalidate_group_sets(st)
         elif event["action"] == "mirror":
             st.session_state.ann_mirror = event["id"]
         elif event["action"] == "select":
             st.session_state.ann_spectrum_feature = table.at[event["id"], "feature_id"]
+        elif event["action"] == "copy":
+            top, bottom, left, right = selection_bounds(event["area"], len(table) + 1, len(columns))
+            picked = columns[left:right + 1]
+            output = [[column["label"] for column in picked]] if top == 0 else []
+            block = table.iloc[max(top - 1, 0):bottom].reindex(columns=[column["key"] for column in picked])
+            output.extend(block.astype(object).where(block.notna(), None).itertuples(index=False, name=None))
+            st.session_state.ann_clipboard = {"id": event["id"], "text": clipboard_tsv(output)}
         st.rerun()
 
 
 def _mirror_dialog(st, annotation, row_id):
+    from scMM.ui_layout import figure_preview
     from scMM.plot.annotation import mirror_spectrum
     from scMM.plot.interaction import constrain_zoom
     from scMM.webapp import _matplotlib_plotly_bytes, _image_filename, _save_image
 
-    @st.dialog("实测 / 标准 MS/MS 对比", width="large")
+    @persistent_dialog(st, "实测 / 标准 MS/MS 对比", width="large")
     def show():
         row = annotation["table"].loc[row_id]
         observed = annotation["spectra"]["observed"][row["spectrum_key"]]
@@ -161,6 +186,7 @@ def _mirror_dialog(st, annotation, row_id):
         st.caption(f"代表标准谱：{row.get('original_name', row['name'])} · dot product={row['msms_similarity']:.4g} · 匹配碎片={row['n_matched_fragments']}。此名称记录标准谱来源，报告采用总组成名称。")
         st.plotly_chart(constrain_zoom(figure), use_container_width=True)
         controls, preview = st.columns([1, 1.2])
+        preview, render_button, save_button = figure_preview(preview)
         with controls:
             fmt = st.selectbox("导出格式", ["svg", "png"], key="ann_mirror_format")
             width = st.number_input("宽度（inch）", 3., 20., 8., key="ann_mirror_width")
@@ -173,13 +199,13 @@ def _mirror_dialog(st, annotation, row_id):
                           xlabel="m/z", ylabel="Relative intensity (%)", cmap="viridis",
                           marker_size=10., alpha=1., line_width=linewidth, grid=False, legend=True)
             signature = repr(params) + fmt + row_id
-            if st.button("预览", key="ann_mirror_preview"):
+            if render_button.button("预览", key="ann_mirror_preview", type="primary", width="stretch"):
                 png = _matplotlib_plotly_bytes(figure, file_format="png", **params)
                 payload = _matplotlib_plotly_bytes(figure, file_format=fmt, **params) if fmt == "svg" else png
                 st.session_state.ann_mirror_cache = dict(signature=signature, png=png, payload=payload)
             cache = st.session_state.get("ann_mirror_cache", {})
             current = cache.get("signature") == signature
-            if st.button("下载", disabled=not current, key="ann_mirror_download"):
+            if save_button.button("下载", disabled=not current, key="ann_mirror_download", width="stretch"):
                 _save_image(st, cache["payload"], _image_filename("msms_mirror", fmt, figure=figure))
         if current:
             preview.image(cache["png"], width="stretch")
@@ -214,14 +240,17 @@ def _results(st, data, terminal):
             ["无参考 MS/MS", "无实测 MS/MS", "MS/MS 匹配"], default="匹配未达阈值")
     left, middle, right = st.columns(3)
     if left.button("Accept All", help="接受全部候选，包括同一特征的多个候选。"):
-        accept_annotations(table)
+        with edit(st, data, "Accept All", annotation=(None, ["accepted"])):
+            accept_annotations(table)
         _invalidate_group_sets(st)
     if middle.button("Accept First", help="每个特征接受综合评分最高的第一个候选。"):
-        accept_annotations(table, first=True)
+        with edit(st, data, "Accept First", annotation=(None, ["accepted"])):
+            accept_annotations(table, first=True)
         _invalidate_group_sets(st)
     if right.button("标准化脂质名称", help="按 LIPID MAPS species 层级合并为类别、总碳数、总 DBE 和附加氧数；代表谱按 MS/MS dot product 优先、匹配碎片数次优选择。"):
-        table = standardize_lipid_annotations(table)
-        data.uns["annotation"]["table"] = table
+        with edit(st, data, "标准化脂质名称", annotation=()):
+            table = standardize_lipid_annotations(table)
+            data.uns["annotation"]["table"] = table
     st.caption("脂质自动按总组成合并；原始候选保存在 candidate_metrics 中。代表谱按 dot product 降序、匹配碎片数降序选择。特征按 m/z 升序，候选按综合分数降序排列。同位素位于末尾，文本可编辑。")
     positions = np.flatnonzero(table["feature_id"].eq(feature)) if feature is not None else []
     scroll_to = int(positions[0]) if len(positions) else None
@@ -233,18 +262,20 @@ def _results(st, data, terminal):
         _mirror_dialog(st, annotation, row_id)
     a, b = st.columns(2)
     if a.button("去同位素", help="沿用可逆 feature_keep 标签，将同位素特征标记为隐藏。"):
-        data.set_feature_filter("annotation_isotope", ~data.var["annotation_isotope"].astype(bool).to_numpy())
+        with edit(st, data, "去同位素", var=["feature_keep_annotation_isotope"], uns=["active_feature_filters"]):
+            data.set_feature_filter("annotation_isotope", ~data.var["annotation_isotope"].astype(bool).to_numpy())
         a.success("已隐藏同位素特征，可在预处理页恢复。")
-    with st.expander("选择注释写入字段与 var 键名", expanded=True):
+    with section(st, "选择注释写入字段与 var 键名"):
         mapping = _var_mapping_editor(st, table.columns.tolist(), key="ann_var_mapping", defaults={"name": "annotation"}, prefix="annotation_")
         if st.button("写入 var", disabled=not mapping):
-            count = write_annotations(data, table, mapping=mapping)
+            with edit(st, data, "写入 var", var=mapping.values()):
+                count = write_annotations(data, table, mapping=mapping)
             _invalidate_group_sets(st)
             st.success(f"已将 {count} 个特征的 {len(mapping)} 项注释指标写入 var。")
     exports, prm = st.columns(2)
     if exports.button("导出注释表格"):
         st.download_button("下载注释表格 CSV", export_annotations(table).to_csv(index=False).encode("utf-8-sig"),
-                           "SCMeTA2_annotations.csv", "text/csv", on_click="ignore")
+                           "SCMeTA_annotations.csv", "text/csv", on_click="ignore")
     if prm.button("导出 PRM 方法", key="ann_prm_open") and row_id not in table.index:
         from scMM.prm_ui import prm_dialog
 
@@ -322,7 +353,8 @@ def _manual_annotations(st, data):
     st.caption(f"{description} · 匹配 {int(matched.sum())} / {data.n_vars} 个特征。同一匹配键的多个名称以 / 合并。预览匹配结果前 100 条。")
     st.dataframe(values.loc[matched].head(100).rename_axis("feature_id"), use_container_width=True)
     if st.button("写入手动注释", key="ann_manual_write", disabled=not matched.any()):
-        count = write_manual_annotation_columns(data, values, matched, clear_unmatched=clear)
+        with edit(st, data, "写入手动注释", var=values.columns):
+            count = write_manual_annotation_columns(data, values, matched, clear_unmatched=clear)
         _invalidate_group_sets(st)
         st.success(f"已写入 {len(mapping)} 个 var 字段，匹配 {count} 个特征。")
 
@@ -354,11 +386,21 @@ def _sampled_cell_spectrum(st, data, terminal):
         source_paths[source] = left.text_input(f"{source} 的原始文件路径", key=key).strip().strip('"')
         right.button("选择文件", key=f"ann_cell_browse_{source}", on_click=browse)
     finite_mz = data.var["mz"].to_numpy(float)
-    _acquisition_defaults(st, [path for path in source_paths.values() if path], "ann_cell", {
-        "mz_min": "annotation.cell_mz_min", "mz_max": "annotation.cell_mz_max",
-        "resolution": "annotation.cell_resolution"},
-        fallback_values={"mz_min": max(.01, float(np.nanmin(finite_mz)) - 2.),
-                         "mz_max": float(np.nanmax(finite_mz)) + 5.})
+    processing = data.uns.get("processing", {})
+    if "mz_range" in processing and "resolution" in processing:
+        settings = dict(mz_min=processing["mz_range"][0], mz_max=processing["mz_range"][1],
+                        resolution=processing["resolution"])
+        for name, value in settings.items():
+            key = f"ann_cell_{name}"
+            if st.session_state.get("ann_cell_dataset") != id(data) or key not in st.session_state:
+                st.session_state[key] = float(value)
+        st.session_state.ann_cell_dataset = id(data)
+    else:
+        _acquisition_defaults(st, [path for path in source_paths.values() if path], "ann_cell", {
+            "mz_min": "annotation.cell_mz_min", "mz_max": "annotation.cell_mz_max",
+            "resolution": "annotation.cell_resolution"},
+            fallback_values={"mz_min": max(.01, float(np.nanmin(finite_mz)) - 2.),
+                             "mz_max": float(np.nanmax(finite_mz)) + 5.})
     a, b, c = st.columns(3)
     count = _number(a, "每个文件叠加细胞帧数" if sample_mode == "每个文件" else "叠加细胞帧总数", "cell_count", 20, 1, 100000)
     seed = _number(b, "抽样随机种子", "cell_seed", 42, 0, 2147483647)
@@ -366,13 +408,13 @@ def _sampled_cell_spectrum(st, data, terminal):
     active = c.checkbox("仅使用有效细胞", value, key="ann_cell_active", help=help_text)
     mz_min = _number(a, "叠加 m/z 下限", "cell_mz_min", max(.01, float(np.nanmin(finite_mz)) - 2.), .01, 100000.)
     mz_max = _number(b, "叠加 m/z 上限", "cell_mz_max", float(np.nanmax(finite_mz)) + 5., .02, 100000.)
-    resolution = _number(c, "200 m/z 处分辨率", "cell_resolution", 35000., 100., 1000000.)
+    resolution = _number(c, "200 m/z 处分辨率", "cell_resolution", 35000., 100., 2000000.)
     points = _number(a, "每 FWHM 重采样点数", "cell_points", 5., 2., 30.)
     eligible = data.obs["source_file"].astype(str).isin(selected).to_numpy()
     if active:
         eligible &= data.cell_keep_mask()
     settings = (id(data), tuple(source_paths.items()), count, seed, active, mz_min, mz_max, resolution, points,
-                np.packbits(eligible).tobytes(), sample_mode)
+                np.packbits(eligible).tobytes(), sample_mode, repr(processing.get("centroid_profile")))
     ready = bool(selected) and all(source_paths.values())
     if st.button("读取并叠加细胞帧", key="ann_cell_sum", disabled=not ready):
         def run(progress):
@@ -510,6 +552,7 @@ def render_annotation_page():
     if "annotation_isotope" not in data.var:
         data.var["annotation_isotope"] = np.zeros(data.n_vars, dtype=np.uint8)
     from scMM import plugin_ui
+    run_controls = st.container()
     tabs = plugin_ui.tabs(st, "annotation", ["1 · 同位素识别", "2 · MS1 数据库", "3 · MS/MS 匹配", "4 · 注释结果", "5 · 手动注释"])
     with tabs[0]:
         st.caption("调用 CyESIData.deisotope；使用 raw 层和有效细胞，保留强度矩阵与全部特征。缺失值按零值处理。")
@@ -532,10 +575,11 @@ def render_annotation_page():
                     st.info("同位素归属已更新；点击“开始注释 / 刷新”同步候选。")
         restored = st.multiselect("手动恢复同位素特征", data.var_names[data.var["annotation_isotope"].astype(bool)].tolist(), key="ann_restore")
         if st.button("恢复所选特征", disabled=not restored):
-            data.var.loc[restored, "annotation_isotope"] = np.uint8(0)
-            sync_isotope_flags(data)
-            if "feature_keep_annotation_isotope" in data.var:
-                data.var.loc[restored, "feature_keep_annotation_isotope"] = np.uint8(1)
+            with _isotope_edit(st, data, restored):
+                data.var.loc[restored, "annotation_isotope"] = np.uint8(0)
+                sync_isotope_flags(data)
+                if "feature_keep_annotation_isotope" in data.var:
+                    data.var.loc[restored, "feature_keep_annotation_isotope"] = np.uint8(1)
             st.success("已恢复，点击刷新更新匹配。")
         st.markdown("#### 重叠同位素解卷积")
         st.caption("用已确认的同位素比例估计碳数，按当前同位素标记校正双键系列中的候选重叠峰。计算使用原始强度，结果可在左侧切换数据层。")
@@ -567,8 +611,11 @@ def render_annotation_page():
         plugin_ui.sections(st, "annotation", "ms1")
     with tabs[2]:
         st.caption("按前体质量匹配 MS/MS 谱图。轮廓谱可设置基线、信噪比和质心提取参数。")
-        msms_path, msms_upload = _path_input(st, "实测 MS/MS 文件", "measured", multiple=True, types=["raw", "mzml", "mzxml"])
-        library_path, library_upload = _path_input(st, "标准 MS/MS 谱库", "library", multiple=True, types=["msp", "mgf", "json", "csv", "tsv"])
+        measured, library = st.columns(2)
+        with measured:
+            msms_path, msms_upload = _path_input(st, "实测 MS/MS 文件", "measured", multiple=True, types=["raw", "mzml", "mzxml"])
+        with library:
+            library_path, library_upload = _path_input(st, "标准 MS/MS 谱库", "library", multiple=True, types=["msp", "mgf", "json", "csv", "tsv"])
         st.caption("可一次选择或上传多个标准谱库，与 MS1 数据库共同参与本次注释。")
         a, b, c = st.columns(3)
         precursor_ppm = _number(a, "前体匹配 ppm", "precursor_ppm", 10., .01, 500.)
@@ -585,7 +632,7 @@ def render_annotation_page():
         mw = _number(b, "MS/MS 评分权重", "msms_weight", .5, 0., 1.)
         st.caption("综合分数为可用证据的加权平均；缺失证据记为不可用。碎片 dot product 使用平方根强度归一化余弦，未匹配碎片计入分母。")
     terminal = _terminal(st)
-    if st.button("开始注释 / 刷新", type="primary", key="ann_run"):
+    if run_controls.button("开始注释 / 刷新", type="primary", key="ann_run"):
         def run(progress):
             if mz_max <= mz_min:
                 raise ValueError("碎片 m/z 上限需大于下限。")
