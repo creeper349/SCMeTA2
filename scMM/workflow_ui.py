@@ -124,7 +124,7 @@ CENTROID_FIELDS = {
 ACQUISITION = {name: f"data.{name}" for name in ("mz_min", "mz_max", "resolution")}
 EDITOR_HEIGHT = 400
 WORKFLOW_WIDGETS = {"input_path", "processing_output_path", "data_input_mode_widget", "data_metadata_csv",
-                    "workflow_selected", "workflow_template_choice", "data_native_enabled"}
+                    "workflow_selected", "workflow_template_choice"}
 
 
 def _read_defaults(parameter):

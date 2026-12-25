@@ -73,6 +73,8 @@ def _events(stream, progress):
 def _launch(root, *, service=False):
     path = os.pathsep.join(filter(None, (str(Path(__file__).resolve().parents[1]), os.getenv("PYTHONPATH"))))
     env = dict(os.environ, PYTHONPATH=path, PYTHONUTF8="1", TEMP=str(root), TMP=str(root), TMPDIR=str(root))
+    env.pop("SCMM_RAW_READER", None)
+    env.update(SCMM_SPECTRA_BACKEND="native", SCMM_V12="1", SCMETA_DENOISE="asm")
     cmd = [sys.executable, "-m", "scMM._processing_job", "--serve" if service else str(root)]
     windows = os.name == "nt"
     with (root / "console.log").open("wb") as log:

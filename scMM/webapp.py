@@ -1161,7 +1161,7 @@ def page_data():
             _data_file_tools(st, data)
         return
 
-    from scMM.file._acceleration import native_kernels
+    from scMM.file._acceleration import require_gui_kernels
     from scMM.trim_ui import input_snapshot, render_trim_tool
     from scMM.workflow_ui import render_processing_workflow
 
@@ -1194,13 +1194,12 @@ def page_data():
                                     on_change=mark_output_path)
         metadata_default, metadata_help = _parameter("data.metadata_path", "")
         metadata = st.text_input("样本元数据 CSV（可选）", value=str(metadata_default), key="data_metadata_csv", help=metadata_help)
-        available_native = native_kernels() is not None
-        state.setdefault("data_native_enabled", available_native)
-        accelerated = st.checkbox(
-            "本机加速", key="data_native_enabled", disabled=not available_native,
-            help=("加速谱图叠加和 EIC 提取。取消勾选可恢复原算法。" if available_native
-                  else "当前环境未加载加速组件，使用原算法。"),
-        )
+        try:
+            require_gui_kernels()
+            ready = True
+        except RuntimeError:
+            ready = False
+            st.error("峰提取组件缺失或版本过旧。请关闭软件并运行 setup_scmm.cmd，便携版请重新完整解压最新安装包。")
 
     def process(progress):
         from scMM.background import run_processing_job
@@ -1215,11 +1214,11 @@ def page_data():
             file_ranges=file_ranges,
             reference_mz=[],
             parallel_workers=1,
-            backend="native" if accelerated and available_native else "python",
+            backend="native",
         )
         return run_processing_job(config, workflow=graph, workflow_assets=assets, progress_callback=progress)
 
-    if action.button("开始峰提取", type="primary", width="stretch"):
+    if action.button("开始峰提取", type="primary", width="stretch", disabled=not ready):
         result = _execute(st, terminal, "CyESI 峰提取", process, "data", workflow=graph,
                           on_success=lambda result: st.session_state.update(data=result[0], h5ad_path=str(result[1].resolve())))
         if result is not None:
@@ -1373,7 +1372,8 @@ def page_preview():
                     "读取 TIC/EIC",
                     lambda progress: chromatogram_preview(
                         path,
-                        parse_reference_mz(tic_references),
+                        parse_reference_mz(tic_references) if tic_references.strip() else (),
+                        backend="native",
                         ppm=ppm,
                         exclude_ms2=exclude_ms2,
                         msconvert_path=msconvert or None,
@@ -1539,6 +1539,7 @@ def page_preview():
                     lambda progress: cell_detection_preview(
                         path,
                         parse_reference_mz(references),
+                        backend="native",
                         reference_mode=ref_mode,
                         msconvert_path=msconvert or None,
                         progress_callback=progress,

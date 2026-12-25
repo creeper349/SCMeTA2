@@ -1,8 +1,8 @@
 # 谱图叠加与 EIC 加速
 
-## 切换计算方式
+## 图形界面的计算方式
 
-数据导入页的 **本机加速** 在检测到 C/Cython 组件后默认开启。它加速叠谱和 EIC 提取。取消勾选后，下一次处理使用原 Python 实现。文件质心表的复用由各 EIC 节点单独设置。
+图形界面的提峰、EIC 预览和注释叠谱固定使用新版 C/Cython 内核。Windows 版同时检查原生降噪组件。组件缺失或版本过旧时，源码版请关闭程序并运行 `setup_scmm.cmd`，便携版请重新解压完整压缩包。各 EIC 节点可独立设置是否复用文件质心表。
 
 在流程图选中 **参考离子 EIC、特征 EIC、跨文件叠加质谱、逐文件叠加质谱、特征降噪** 中的任一节点，在 **按文件并行** 中设置该步骤。流程文件和独立参数文件均保存这些选择。
 
@@ -25,7 +25,7 @@
 | 选项 | `compute_threads` | 运行方式 |
 |---|---:|---|
 | 开启，自动分配 | 0 | 默认值。根据物理核心数、并发文件数、内存与任务量分配，每进程最多 8 线程，候选谱滤波最多 6 线程 |
-| 关闭 | 1 | 每个文件进程使用单个计算线程，保留本机加速和按文件并行的设置 |
+| 关闭 | 1 | 每个文件进程使用单个计算线程，继续使用原生内核，按文件并行的设置保持不变 |
 | 指定线程数 | ≥ 2 | 每进程上限。可用逻辑处理器、并行任务和暂存空间会限制实际并发量 |
 
 四文件处理可以先将 **按文件并行** 设为 4 个进程，各节点的线程数保持 **自动分配**。建议让特征 EIC 和特征降噪使用相同的文件进程数。若想按顺序处理文件，在各节点关闭 **按文件并行** 即可。单参考离子通常已在 RAW 索引中提取，提取器直接复用这份结果。
@@ -64,14 +64,7 @@ Windows x64 的流程图默认尝试使用以下加速路径。提峰参数、�
 
 使用已有环境更新源码后，运行 `setup_scmm.cmd` 即可检查本地组件。原生降噪使用 Zig 编译，已安装编译器时也可以在项目目录下单独运行 `python scripts/build_denoise.py --ensure`。原 C# 组件 `Scmeta.Raw.dll` 与新增的 `Scmeta.V12.Raw.dll` 分开构建。
 
-对照测试时，在 PowerShell 的项目目录中执行以下命令，关闭本轮计算加速，保留原本的 C/Cython 和 C# 后端。
-
-```powershell
-$env:SCMM_V12 = '0'
-.\start_scmm.cmd
-```
-
-关闭程序后执行 `Remove-Item Env:SCMM_V12`，再次启动即可恢复默认设置。也可单独设置 `$env:SCMETA_DENOISE = 'off'` 关闭原生降噪，或设为 `'c'` 关闭 AVX2 窗口统计。以上设置只影响当前终端及其启动的进程。
+通过 Python 包开展对照测试时，可用 `SCMM_V12=0` 关闭 V12 批量读取等优化。在 `backend="auto"` 下，`SCMETA_DENOISE=off` 关闭原生降噪，`SCMETA_DENOISE=c` 使用 C 实现。图形界面的提峰任务独立指定原生内核。
 
 ## 查看资源与停止计算
 
@@ -99,18 +92,17 @@ scmm process sample.mzML result.h5ad --reference-mz 758.5694 --threads 4 --seria
 | `python` | 使用原算法，适合回退和对照 |
 | `native` | 要求编译组件可用，缺失时给出错误 |
 
-环境变量 `SCMM_SPECTRA_BACKEND` 可改写 `auto` 的选择。显式传入的 `python` 或 `native` 优先。需要临时回退时，关闭现有服务，然后在项目目录运行以下 PowerShell 命令。
+环境变量 `SCMM_SPECTRA_BACKEND` 可改写程序包中 `auto` 的选择。显式传入的 `python` 或 `native` 优先。使用原 Python 算法处理单个文件的示例见下方。参考离子请根据样本调整。
 
-```powershell
-$env:SCMM_SPECTRA_BACKEND = 'python'
-.\start_scmm.cmd
+```python
+from scMM.file.data import CyESIData
+
+data = CyESIData.load_from_file("sample.mzML", reference_mz=[760.5851], backend="python")
 ```
-
-关闭该终端后，临时设置随之结束。使用加速便携版时，直接在界面切换即可。
 
 ## 构建编译组件
 
-Windows 源码发行包优先使用匹配的 CPython 3.11 x64 扩展。运行 `setup_scmm.cmd` 时会检查源码时间和编译组件的接口。缺少组件、源码已更新或旧内核缺少批处理接口时会尝试重新编译，编译工具按需放入项目的 `.setup-cache/spectra`。运行 `setup_scmm.cmd --check` 可检查实际加载的后端。若构建失败，仍可使用 Python。手动编译时，先关闭正在使用扩展的进程，在项目根目录运行以下命令。Windows 下可使用 MSVC 的 C++ 生成工具。
+Windows 源码发行包优先使用匹配的 CPython 3.11 x64 扩展。运行 `setup_scmm.cmd` 时会检查源码时间和编译组件的接口。缺少组件、源码已更新或旧内核缺少批处理接口时会尝试重新编译，编译工具按需放入项目的 `.setup-cache/spectra`。运行 `setup_scmm.cmd --check` 可检查实际加载的后端。构建失败时，图形界面会提示修复，Python 包仍可通过 `backend="python"` 调用原算法。手动编译时，先关闭正在使用扩展的进程，在项目根目录运行以下命令。Windows 下可使用 MSVC 的 C++ 生成工具。
 
 ```powershell
 $python = '.\.scmm-env\python.exe'

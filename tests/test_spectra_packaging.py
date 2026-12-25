@@ -40,7 +40,7 @@ def test_spectrum_ensure_checks_source_and_batch_api(tmp_path, monkeypatch, vers
     suffix = sysconfig.get_config_var("EXT_SUFFIX") if version == "broken" else ".py"
     binary = tmp_path / ("_spectra" + suffix)
     binary.write_text("pass" if version == "legacy" else
-                      "class ScanBatch:\n    eic = prepare_sum = add_tile = object()\n")
+                      "legacy_max = object()\nclass ScanBatch:\n    eic = prepare_sum = add_tile = object()\n")
     if version == "stale":
         os.utime(binary, (1, 1))
     monkeypatch.setattr(build_spectra, "ROOT", tmp_path)
@@ -76,6 +76,21 @@ def test_denoise_ensure_checks_binary(tmp_path, monkeypatch, loadable):
         with pytest.raises(SystemExit) as exc:
             build_denoise.main()
         assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("stale", ["_spectra.pyx", "_denoise_step.S"])
+def test_gui_check_rejects_outdated_kernels_without_rebuilding(tmp_path, monkeypatch, stale):
+    for name in (*build_spectra.SOURCES, *build_denoise.SOURCES):
+        (tmp_path / name).touch()
+    for name in (BINARY, "_denoise_native.dll"):
+        (tmp_path / name).touch()
+    os.utime(tmp_path / stale, (2_000_000_000, 2_000_000_000))
+    monkeypatch.setattr(build_spectra, "SRC", tmp_path)
+    monkeypatch.setattr(build_denoise, "SRC", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["build_spectra.py", "--check"])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("unexpected build or install"))
+    with pytest.raises(SystemExit, match=r"outdated.*setup_scmm\.cmd"):
+        build_spectra.main()
 
 
 def test_windows_build_reuses_cached_tools(tmp_path, monkeypatch):

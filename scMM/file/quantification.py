@@ -14,13 +14,14 @@ def read_trace(item, index, mz):
     return item
 
 
-def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fraction, *, report, parallel_workers=1):
+def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fraction, backend="auto", *,
+                  report, parallel_workers=1):
     data = read_trace(item, index, mz)
     peaks = denoise_cell_features(
         data, detection, reference_indices=refs,
         baseline_window=params["baseline_window"], noise_window=params["noise_window"],
         feature_block_size=params["feature_block_size"], show_progress=False,
-        parallel_workers=parallel_workers,
+        parallel_workers=parallel_workers, backend=backend,
         progress_callback=lambda fraction, message: report(fraction, f"{path.name} · {message}"),
     )
     # Detection metadata already lives in the coordinator.

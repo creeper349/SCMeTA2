@@ -421,6 +421,7 @@ def _sampled_cell_spectrum(st, data, terminal):
             if mz_max <= mz_min:
                 raise ValueError("叠加 m/z 上限需大于下限。")
             return sum_cell_frames(data, source_paths, count=count, seed=seed, active_only=active,
+                                   backend="native",
                                    sample_mode="per_file" if sample_mode == "每个文件" else "total",
                                    mz_range=(mz_min, mz_max), resolution_200=resolution,
                                    points_per_fwhm=points, progress=progress)

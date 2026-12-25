@@ -7,13 +7,34 @@ except (ImportError, OSError):
     _spectra = None
 
 
+def _supports_scan_batches(module):
+    batch = getattr(module, "ScanBatch", None)
+    return hasattr(module, "legacy_max") and all(hasattr(batch, key) for key in ("eic", "prepare_sum", "add_tile"))
+
+
 def native_kernels(backend="auto"):
     if backend == "auto":
         backend = getenv("SCMM_SPECTRA_BACKEND", "auto").lower()
     if backend == "python":
         return None
-    if backend == "native" and _spectra is None:
-        raise RuntimeError("Native spectrum kernels are unavailable. Run scripts/build_spectra.py or select auto.")
     if backend not in ("auto", "native"):
         raise ValueError("Spectrum backend must be 'auto', 'native' or 'python'.")
-    return _spectra
+    if _supports_scan_batches(_spectra):
+        return _spectra
+    if backend == "native":
+        raise RuntimeError(
+            "Current C/Cython spectrum kernels are unavailable. Close SCMeTA and run setup_scmm.cmd, "
+            "or extract the complete updated portable package."
+        )
+    return None
+
+
+def require_gui_kernels():
+    """Check the compiled components before a GUI extraction starts."""
+    import sys
+
+    native_kernels("native")
+    if sys.platform == "win32":
+        from ..util._denoise_fast import status
+        if not status(backend="native")["enabled"]:
+            raise RuntimeError("The native denoising library is missing or incompatible.")

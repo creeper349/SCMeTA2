@@ -190,6 +190,7 @@ def find_cell_peaks(
     n_jobs: int = 1,
     feature_block_size: int = 256,
     parallel_workers: int = 1,
+    backend: str = "auto",
     return_full_baseline: bool = False,
     return_feature_diagnostics: bool = False,
     show_progress: bool = True,
@@ -216,7 +217,7 @@ def find_cell_peaks(
         cell_signal_threshold=cell_signal_threshold,
         reference_snr_threshold=feature_snr_threshold if reference_snr_threshold is None else reference_snr_threshold,
         reference_noise_floor=reference_noise_floor, noise_window=noise_window, dtype=dtype,
-        rt_seconds=rt_seconds,
+        rt_seconds=rt_seconds, backend=backend,
         **filter_kwargs,
     )
     peaks = denoise_cell_features(
@@ -224,7 +225,7 @@ def find_cell_peaks(
         baseline_window=baseline_window, noise_window=noise_window, dtype=dtype,
         feature_block_size=feature_block_size, return_full_baseline=return_full_baseline,
         return_feature_diagnostics=return_feature_diagnostics, show_progress=show_progress,
-        progress_callback=progress_callback, parallel_workers=parallel_workers, **filter_kwargs,
+        progress_callback=progress_callback, parallel_workers=parallel_workers, backend=backend, **filter_kwargs,
     )
     return quantify_cell_features(data, windows, peaks, feature_snr_threshold, max_zero_fraction)
 
@@ -273,7 +274,7 @@ def detect_cell_windows(
     data, reference_mz, *, reference_mode="union", ppm_tolerance=10.0,
     baseline_filter=median_filter, baseline_window=51, cell_signal_threshold=5.0,
     reference_snr_threshold=3.0, reference_noise_floor=DEFAULT_REFERENCE_NOISE_FLOOR,
-    noise_window=51, dtype=np.float32, reference_min_height=None, rt_seconds=None, **filter_kwargs,
+    noise_window=51, dtype=np.float32, reference_min_height=None, rt_seconds=None, backend="auto", **filter_kwargs,
 ):
     """Find ratio-defined windows and confirm their reference peaks using local SNR."""
     output_dtype = np.dtype(dtype)
@@ -363,7 +364,7 @@ def detect_cell_windows(
     peaks = denoise_cell_features(
         reference_data, windows, reference_indices=ref_columns, baseline_filter=baseline_filter,
         baseline_window=baseline_window, noise_window=noise_window, dtype=dtype,
-        show_progress=False, return_apex_frames=True, **filter_kwargs,
+        show_progress=False, return_apex_frames=True, backend=backend, **filter_kwargs,
     )
     apex = peaks["feature_apex_frames"]
     snr = peaks["snr"]
@@ -418,7 +419,7 @@ def denoise_cell_features(
     data, windows, *, reference_indices=(), baseline_filter=median_filter,
     baseline_window=51, noise_window=51, dtype=np.float32, feature_block_size=256,
     return_full_baseline=False, return_feature_diagnostics=False, return_apex_frames=False,
-    show_progress=True, progress_callback=None, parallel_workers=1, **filter_kwargs,
+    show_progress=True, progress_callback=None, parallel_workers=1, backend="auto", **filter_kwargs,
 ):
     """Measure baseline-corrected apex heights and SNR in preselected cell windows."""
     if feature_block_size < 1 or baseline_window < 1 or noise_window < 2:
@@ -448,10 +449,11 @@ def denoise_cell_features(
         return sums
 
     count = window_sum()
-    from ._denoise_fast import prepare
-
-    native = prepare(X, cell_mask, windows["window_ranges"], count, baseline_window, noise_window,
-                     feature_block_size, baseline_filter is median_filter and not filter_kwargs)
+    native = None
+    if backend != "python":
+        from ._denoise_fast import prepare
+        native = prepare(X, cell_mask, windows["window_ranges"], count, baseline_window, noise_window,
+                         feature_block_size, baseline_filter is median_filter and not filter_kwargs, backend=backend)
 
     def background_noise(samples, local_refs):
         # Keep NumPy's reduction order and dtype identical across both paths.

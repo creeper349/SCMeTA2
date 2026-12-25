@@ -719,6 +719,11 @@ def align_frame(
         mz = np.asarray(mz, dtype=mz_dtype)
         inten = np.asarray(inten, dtype=intensity_dtype)
 
+        if fast_rows and centroid_match == "legacy_max" and aggregate == "max":
+            kernels.legacy_max(np.ascontiguousarray(mz), np.ascontiguousarray(inten),
+                               targets_sorted, order, ppm, X[row_idx])
+            return
+
         if (fast_rows and centroid_match == "nearest" and mz.flags.c_contiguous and inten.flags.c_contiguous
                 and kernels.sorted_masses(mz)):
             kernels.nearest(mz, inten, targets_sorted, order, ppm, X[row_idx])

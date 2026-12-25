@@ -550,11 +550,31 @@ page_data()
     assert app.session_state.workflow_graph["name"] == workflow_template(template)["name"]
 
 
+def test_missing_gui_kernels_block_extraction_only(monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr("scMM.file._acceleration._spectra", None)
+    app = AppTest.from_file(Path(__file__).parents[1] / "scMM" / "webapp.py", default_timeout=30).run()
+    mode = app.radio(key="data_input_mode_widget")
+    mode.set_value(mode.options[1]).run()
+    assert any("setup_scmm.cmd" in message.value for message in app.error)
+    assert next(item for item in app.button if item.label == "开始峰提取").disabled
+    mode = app.radio(key="data_input_mode_widget")
+    mode.set_value(next(name for name in mode.options if "H5AD" in name.upper())).run()
+    assert not app.exception
+    assert not any("setup_scmm.cmd" in message.value for message in app.error)
+
+
 def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     from pathlib import Path
     from streamlit.testing.v1 import AppTest
 
+    monkeypatch.setenv("SCMM_SPECTRA_BACKEND", "python")
+    monkeypatch.setattr("scMM.file._acceleration.require_gui_kernels", lambda: None)
+
     def process(config, **kwargs):
+        assert config.backend == "native"
         assert config.parallel_workers == 1
         assert next(n for n in kwargs["workflow"]["nodes"] if n["id"] == "features")["parameters"]["file_workers"] == 0
         data = CyESIData(X=np.ones((1, 1)))
@@ -572,7 +592,7 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     app.button(key="workflow_apply_template").click().run()
     app.selectbox(key="workflow_selected").set_value("output").run()
     app.checkbox(key=node_widget(app, "output", "create_qc")).uncheck().run()
-    assert not any(w.key == "data_parallel_enabled" for w in app.checkbox)
+    assert not any(w.key in {"data_parallel_enabled", "data_native_enabled"} for w in app.checkbox)
     app.selectbox(key="workflow_selected").set_value("features").run()
     app.selectbox(key=node_widget(app, "features", "file_mode")).set_value("auto").run()
     app.selectbox(key="workflow_selected").set_value("output").run()

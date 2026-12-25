@@ -45,7 +45,7 @@ class LockMassConfig:
         return cls(**value) if isinstance(value, dict) else value
 
 
-def _lock_peak(mz, intensity, target, config, centroid, resolution):
+def _lock_peak(mz, intensity, target, config, centroid, resolution, backend="auto"):
     radius = target * config.search_ppm * 1e-6
     # Include both shoulders when centroiding a profile peak at the search boundary.
     padding = 0 if centroid else 2 * orbitrap_fwhm_at_mz(target, resolution)
@@ -57,7 +57,7 @@ def _lock_peak(mz, intensity, target, config, centroid, resolution):
     if not centroid:
         local = oms.MSSpectrum()
         local.set_peaks((masses, heights))
-        masses, heights = extract_peaks(local, resolution_200=resolution, distance=1)
+        masses, heights = extract_peaks(local, resolution_200=resolution, distance=1, backend=backend)
     valid = (np.abs(masses - target) <= radius) & (heights > 0) & (heights >= config.min_intensity)
     candidates = masses[valid]
     # A lone lock cannot distinguish competing peaks inside its search window.
@@ -84,7 +84,7 @@ def _consensus(errors, config):
     return ordered[start:stops[start]], "calibrated"
 
 
-def fit_lockmass(exp, config, path, selection, resolution, report=None):
+def fit_lockmass(exp, config, path, selection, resolution, report=None, *, backend="auto"):
     if config is None:
         return None
     targets = np.unique(config.mz + config.positive_mz + config.negative_mz)
@@ -107,7 +107,7 @@ def fit_lockmass(exp, config, path, selection, resolution, report=None):
         observed = np.full(len(targets), np.nan)
         assignments = {}
         for col in applicable.get(polarity, applicable[0]):
-            error, sample = _lock_peak(mz, intensity, targets[col], config, centroid, resolution)
+            error, sample = _lock_peak(mz, intensity, targets[col], config, centroid, resolution, backend)
             if sample >= 0:
                 assignments.setdefault(sample, []).append(col)
                 observed[col] = error

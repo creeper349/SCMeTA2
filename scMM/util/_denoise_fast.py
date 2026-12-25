@@ -34,7 +34,11 @@ _blocks = Counter()
 _lock = Lock()
 
 
-def _mode():
+def _mode(backend):
+    if backend == "native":
+        return "asm" if _avx2 else "c"
+    if backend == "python":
+        return "off"
     if os.environ.get("SCMM_V12", "1").lower() in {"0", "false", "off"}:
         return "off"
     return os.environ.get("SCMETA_DENOISE", "asm").lower()
@@ -45,14 +49,14 @@ def _record(kind, count=1):
         _blocks[kind] += count
 
 
-def status(*, reset=False):
+def status(*, reset=False, backend="auto"):
     """Report actual block execution in this process, including partial fallbacks."""
     with _lock:
         counts = _blocks.copy()
         if reset:
             _blocks.clear()
     c, asm = counts.pop("c", 0), counts.pop("asm", 0)
-    mode = _mode()
+    mode = _mode(backend)
     return dict(available=_lib is not None, mode=mode, avx2=_avx2,
                 enabled=_lib is not None and mode in ("c", "asm"),
                 native_blocks=c + asm, c_blocks=c, asm_blocks=asm,
@@ -63,12 +67,15 @@ def _ptr(a):
     return None if a is None else a.ctypes.data
 
 
-def prepare(x, mask, ranges, counts, baseline_width, noise_width, block_size, default_filter):
-    mode = _mode()
+def prepare(x, mask, ranges, counts, baseline_width, noise_width, block_size, default_filter, *, backend="auto"):
+    mode = _mode(backend)
     nblocks = (x.shape[1] + block_size - 1) // block_size
     if mode not in ("c", "asm"):
         return _record("disabled", nblocks)
     if _lib is None:
+        if backend == "native" and sys.platform == "win32":
+            raise RuntimeError("The native denoising library is unavailable. Close SCMeTA and run setup_scmm.cmd, "
+                               "or extract the complete updated portable package.")
         return _record("dll_unavailable", nblocks)
     if not default_filter:
         return _record("custom_filter", nblocks)

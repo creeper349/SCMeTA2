@@ -9,6 +9,7 @@ import sysconfig
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "scMM" / "util"
+SOURCES = ("_denoise_native.c", "_denoise_step.S", "_denoise_median.h")
 
 
 def _probe(binary, *, check=False):
@@ -37,11 +38,10 @@ def main():
     if sysconfig.get_platform() != "win-amd64":
         parser.error("Native denoising requires 64-bit Windows on x86.")
     sources = [SRC / "_denoise_native.c", SRC / "_denoise_step.S"]
-    inputs = [*sources, SRC / "_denoise_median.h"]
     destination = SRC / "_denoise_native.dll"
     if args.ensure and destination.is_file():
         built = destination.stat().st_mtime_ns
-        if all(path.stat().st_mtime_ns <= built for path in inputs) and _probe(destination):
+        if all((SRC / name).stat().st_mtime_ns <= built for name in SOURCES) and _probe(destination):
             return
     zig = (args.zig or zig_path()).resolve()
     if args.ensure and not args.zig and not zig.is_file():

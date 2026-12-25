@@ -687,7 +687,7 @@ class CyESIData(AnnData):
         if lockmass is not None:
             report(0.12, f"逐帧 lockmass 校正 · {Path(file_path).name}")
         calibration = fit_lockmass(exp, lockmass, file_path, selection, resolution,
-                                   lambda fraction, message: report(0.12 + 0.1 * fraction, message))
+                                   lambda fraction, message: report(0.12 + 0.1 * fraction, message), backend=backend)
         factors = correction_factors(calibration)
         if mass_axis is None:
             report(0.25, "叠加质谱图")
@@ -788,6 +788,7 @@ class CyESIData(AnnData):
             preview_rt=frame_meta.get("rt") if save_eic_preview else None,
             preview_tic=frame_meta.get("tic"),
             parallel_workers=threads["denoise"],
+            backend=backend,
             debug_hook=debug_hook,
             progress_callback=lambda value, message: report(
                 0.75 + 0.2 * value, message
@@ -895,7 +896,7 @@ class CyESIData(AnnData):
                     if progress_callback is not None:
                         progress_callback(start + 0.08 * fraction / len(files), message)
                 report(0., f"逐帧 lockmass 校正 · {path.name}")
-                calibrations[path] = fit_lockmass(exp, lockmass, path, selection, resolution, report)
+                calibrations[path] = fit_lockmass(exp, lockmass, path, selection, resolution, report, backend=backend)
             return correction_factors(calibrations[path])
 
         if mass_axis is None:
@@ -995,6 +996,7 @@ class CyESIData(AnnData):
         local_kwargs.setdefault("show_progress", show_progress)
         local_kwargs.setdefault("n_jobs", n_jobs)
         local_kwargs["parallel_workers"] = threads["denoise"]
+        local_kwargs["backend"] = backend
         objects = []
         overlap_qc = {}
         for file_index, (path, file_meta) in enumerate(tqdm(

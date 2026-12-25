@@ -1,4 +1,4 @@
-"""Build the optional in-place spectrum extension with Cython and a C compiler."""
+"""Build spectrum kernels or check the native Windows GUI components."""
 from pathlib import Path
 import argparse
 from importlib.util import find_spec
@@ -19,10 +19,31 @@ def _probe(binary, *, check=False):
 spec = importlib.util.spec_from_file_location('_spectra', sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-mod.ScanBatch.eic, mod.ScanBatch.prepare_sum, mod.ScanBatch.add_tile
+mod.ScanBatch.eic, mod.ScanBatch.prepare_sum, mod.ScanBatch.add_tile, mod.legacy_max
 """
     return subprocess.run([sys.executable, "-I", "-B", "-c", code, binary], check=check,
                           stderr=None if check else subprocess.DEVNULL).returncode == 0
+
+
+def check_gui(destination):
+    """Check prepared files without installing packages or compiling anything."""
+    sys.path.insert(0, str(ROOT))
+    from scripts import build_denoise
+    from scMM.file._acceleration import native_kernels
+    from scMM.util._denoise_fast import status
+
+    denoise = build_denoise.SRC / "_denoise_native.dll"
+    for binary, sources in ((destination, SOURCES), (denoise, build_denoise.SOURCES)):
+        if not binary.is_file() or any((binary.parent / name).stat().st_mtime_ns > binary.stat().st_mtime_ns
+                                       for name in sources):
+            sys.exit(f"[SCMeTA] {binary.name} is missing or outdated. Close SCMeTA and run setup_scmm.cmd.")
+    native_kernels("native")
+    info = status(backend="native")
+    if not info["enabled"]:
+        sys.exit("[SCMeTA] Native denoising is unavailable. Close SCMeTA and run setup_scmm.cmd.")
+    print("[SCMeTA] Spectrum backend: C/Cython")
+    print("[SCMeTA] Threaded scan kernels: ready")
+    print("[SCMeTA] Denoising:", "C + AVX2" if info["avx2"] and info["mode"] == "asm" else "C")
 
 
 def windows_tools():
@@ -49,8 +70,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zig", type=Path, help="Path to zig.exe for Windows x64 without Visual Studio")
     parser.add_argument("--ensure", action="store_true", help="Skip a current extension with threaded scan kernels")
+    parser.add_argument("--check", action="store_true", help="Check GUI kernels without making changes")
     args = parser.parse_args()
     destination = SRC / ("_spectra" + sysconfig.get_config_var("EXT_SUFFIX"))
+    if args.check:
+        return check_gui(destination)
     if args.ensure:
         if destination.is_file():
             built = destination.stat().st_mtime_ns

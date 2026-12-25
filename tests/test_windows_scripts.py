@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -22,6 +23,41 @@ def test_setup_single_file_read_only_check():
     result = run_batch(ROOT / "setup_scmm.cmd", "--check --no-pause")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no packages were installed" in result.stdout
+    assert "Threaded scan kernels: ready" in result.stdout
+    assert "Denoising: C" in result.stdout
+
+
+def test_setup_check_fails_without_current_native_kernels(tmp_path):
+    prefix = ROOT / ".scmm-env"
+    if not (prefix / "python.exe").is_file():
+        pytest.skip("requires an existing local environment")
+    for name in ("setup_scmm.cmd", "pyproject.toml", "scripts/build_spectra.py", "scripts/build_denoise.py"):
+        target = tmp_path / name
+        target.parent.mkdir(exist_ok=True)
+        shutil.copy2(ROOT / name, target)
+    result = run_batch(tmp_path / "setup_scmm.cmd", f'--check --no-pause --prefix "{prefix}"')
+    assert result.returncode != 0
+    assert "GUI kernel check failed" in result.stdout
+    assert "Check complete" not in result.stdout
+
+
+def test_start_rejects_bad_kernels_before_running_streamlit(tmp_path):
+    (tmp_path / "scMM").mkdir()
+    (tmp_path / "scMM/webapp.py").touch()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/build_spectra.py").write_text(
+        "import os, sys\nassert sys.argv[1:] == ['--check']\n"
+        "assert os.environ['SCMM_SPECTRA_BACKEND'] == 'native'\nsys.exit('test missing kernels')\n"
+    )
+    launcher = (ROOT / "start_scmm.cmd").read_text()
+    launcher = launcher.replace('set "SCMM_PYTHON="', f'set "SCMM_PYTHON={sys.executable}"')
+    script = tmp_path / "start_scmm.cmd"
+    script.write_text(launcher, encoding="utf-8")
+    result = run_batch(script, input="\n")
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "test missing kernels" in output and "setup_scmm.cmd" in output
+    assert "Web address" not in output
 
 
 @pytest.mark.parametrize("filename, detail", [

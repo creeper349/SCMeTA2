@@ -9,6 +9,9 @@ set "SCMM_SETUP_NOPAUSE=0"
 set "SCMM_SETUP_RAW_ONLY=0"
 set "SCMM_SETUP_ACCEPT_RAW=0"
 set "SCMM_SETUP_PYTHON="
+set "SCMM_V12=1"
+set "SCMETA_DENOISE=asm"
+set "SCMM_SPECTRA_BACKEND=native"
 :arguments
 if "%~1"=="" goto run_setup
 if /i "%~1"=="--check" set "SCMM_SETUP_CHECK=1"
@@ -172,19 +175,8 @@ Write-Host "[SCMeTA] Python: $python"
 Write-Host "[SCMeTA] Missing or incompatible packages: $($missing.Count)"
 Write-Host "[SCMeTA] Optional Thermo RAW reader ready: $rawReady"
 function Show-SpectrumBackend {
-    $probe = @'
-from scMM.file._acceleration import native_kernels
-from scMM.util._denoise_fast import status
-kernels, denoise = native_kernels(), status()
-batch = getattr(kernels, 'ScanBatch', None)
-threaded = all(hasattr(batch, name) for name in ('eic', 'prepare_sum', 'add_tile'))
-print('[SCMeTA] Spectrum backend:', 'C/Cython' if kernels else 'Python')
-print('[SCMeTA] Threaded scan kernels:', 'ready' if threaded else 'unavailable')
-print('[SCMeTA] Denoising:', 'Python' if not denoise['enabled'] else
-      'C + AVX2' if denoise['avx2'] and denoise['mode'] == 'asm' else 'C')
-'@
-    & $python -B -c $probe
-    if ($LASTEXITCODE -ne 0) { throw 'Could not load the spectrum backend. Review the error above.' }
+    & $python -B (Join-Path $projectRoot 'scripts\build_spectra.py') --check
+    if ($LASTEXITCODE -ne 0) { throw 'GUI kernel check failed. Close SCMeTA and run setup_scmm.cmd to repair the native components.' }
 }
 if ($checkOnly) {
     if ($missing.Count -gt 0 -or -not $packages.scmm) { throw 'Required packages are missing. Run setup_scmm.cmd to install them.' }
@@ -210,9 +202,9 @@ if (-not $rawOnly -and $missing.Count -gt 0) {
 }
 if (-not $rawOnly) {
     & $python (Join-Path $projectRoot 'scripts\build_spectra.py') --ensure
-    if ($LASTEXITCODE -ne 0) { Write-Warning 'Spectrum extension build failed. Setup will continue with the Python implementation.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The C/Cython spectrum build failed. Close SCMeTA, review the compiler output and rerun setup_scmm.cmd.' }
     & $python (Join-Path $projectRoot 'scripts\build_denoise.py') --ensure
-    if ($LASTEXITCODE -ne 0) { Write-Warning 'Native denoising unavailable. Setup will continue with the original filter.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The native denoising build failed. Close SCMeTA, review the compiler output and rerun setup_scmm.cmd.' }
 }
 if (-not $rawOnly -and (-not $packages.scmm -or $packages.scmm_version -ne $packages.project_version)) {
     $buildOptions = @()
@@ -240,7 +232,11 @@ if ($installRaw -or $rawReady) {
     & $python -B (Join-Path $projectRoot 'scMM\file\_build_thermo.py') $dllDir
     if ($LASTEXITCODE -ne 0) { Write-Warning 'The C# reader is unavailable. Thermo RAW files will use the standard reader.' }
 }
-& $python -c "import scMM,streamlit; print('SCMeTA web environment ready')"
+if ($rawOnly) {
+    Write-Host "[SCMeTA] RAW-only setup complete. Use setup_scmm.cmd --check to verify GUI readiness."
+    exit 0
+}
+& $python -c "import scMM,streamlit"
 if ($LASTEXITCODE -ne 0) { throw 'Final import check failed. Review the Python traceback above.' }
 Show-SpectrumBackend
 Write-Host '[SCMeTA] Setup completed. Start with start_scmm.cmd.' -ForegroundColor Green

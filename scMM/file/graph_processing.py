@@ -321,7 +321,8 @@ class ProcessingRun:
         if frames.lockmass is not None and calibration_key not in self.calibrations:
             self.calibrations[calibration_key] = fit_lockmass(self.experiment, frames.lockmass, path, selection,
                                                              frames.resolution,
-                                                             lambda value, message: report(.35 + .65 * value, message))
+                                                             lambda value, message: report(.35 + .65 * value, message),
+                                                             backend=self.config.backend)
         return self.experiment, {**selection, "include_ms2": not frames.exclude_ms2,
                                  "lockmass_factors": correction_factors(self.calibrations.get(calibration_key))}
 
@@ -547,7 +548,7 @@ class ProcessingRun:
             experiment, _ = load_single_file(str(path), format="auto", msconvert_path=self.config.msconvert_path or None)
             factors = None
             if source.lockmass is not None:
-                record = fit_lockmass(experiment, source.lockmass, path, {}, source.resolution)
+                record = fit_lockmass(experiment, source.lockmass, path, {}, source.resolution, backend=self.config.backend)
                 factors = correction_factors(record)
             values, _ = self._align_eic(path, experiment, axis, traces, include_ms2=not source.exclude_ms2,
                                         lockmass_factors=factors)
@@ -625,7 +626,7 @@ class ProcessingRun:
                 baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                 cell_signal_threshold=params["cell_threshold"], reference_noise_floor=params["reference_noise_floor"],
                 reference_snr_threshold=params["feature_snr"] if threshold is None else threshold,
-                reference_min_height=minimum, rt_seconds=traces.metadata[path].get("rt"),
+                reference_min_height=minimum, rt_seconds=traces.metadata[path].get("rt"), backend=self.config.backend,
             )
             confirmed = result["reference_confirmed"]
             message = f"{path.name} · 参考离子判定通过 {int(confirmed.sum())}/{len(confirmed)}"
@@ -691,15 +692,14 @@ class ProcessingRun:
         self.release_source()
         return quantify_file(path, *args, report=report, parallel_workers=self.compute_threads)
 
-    @staticmethod
-    def _quantification_job(path, item, meta, traces, windows, params, max_zero_fraction):
+    def _quantification_job(self, path, item, meta, traces, windows, params, max_zero_fraction):
         index, mz = meta.index, traces.axis_for(path).mz
         windows.check_frames(path, index)
         refs, _, matched = reference_matches(mz, windows.reference_mz, traces.ppm)
         detection = windows.detected[path]
         subset = {k: detection[k] for k in ("cell_mask", "noise_exclusion_mask", "window_ranges",
                                              "reference_noise_floor") if k in detection}
-        return item, index, mz, subset, refs[matched], params, max_zero_fraction
+        return item, index, mz, subset, refs[matched], params, max_zero_fraction, self.config.backend
 
     def denoise(self, traces, windows, params, report, *, max_zero_fraction):
         self.release_source()

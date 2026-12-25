@@ -143,8 +143,23 @@ def test_missing_extension_falls_back_in_auto_mode(monkeypatch):
         align_frame(exp, [100.5], backend="native")
 
 
+def test_outdated_extension_keeps_package_usable_but_cannot_start_gui_extraction(monkeypatch):
+    monkeypatch.setattr(_acceleration, "_spectra", object())
+    monkeypatch.delenv("SCMM_SPECTRA_BACKEND", raising=False)
+    assert _acceleration.native_kernels() is None
+    assert _acceleration.native_kernels("python") is None
+    with pytest.raises(RuntimeError, match="setup_scmm.cmd"):
+        _acceleration.require_gui_kernels()
+
+
 def test_backend_environment_and_explicit_override(monkeypatch):
-    kernels = object()
+    class CurrentKernels:
+        legacy_max = object()
+
+        class ScanBatch:
+            eic = prepare_sum = add_tile = object()
+
+    kernels = CurrentKernels()
     monkeypatch.setattr(_acceleration, "_spectra", kernels)
     monkeypatch.setenv("SCMM_SPECTRA_BACKEND", "Python")
     assert _acceleration.native_kernels() is None

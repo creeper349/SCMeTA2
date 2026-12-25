@@ -155,10 +155,13 @@ def write_manual_annotation_columns(data, columns, matched, *, clear_unmatched=F
 
 
 def sum_cell_frames(data, source_paths, *, count=20, seed=42, active_only=True, sample_mode="total",
-                    mz_range=None, resolution_200=None, points_per_fwhm=5., progress=None):
+                    mz_range=None, resolution_200=None, points_per_fwhm=5., progress=None, backend="auto"):
     """Sample exclusively from explicitly selected sources using original frame_id."""
     if not source_paths:
         raise ValueError("请选择至少一个质谱源文件。")
+    if backend == "native":
+        from scMM.file._acceleration import native_kernels
+        native_kernels(backend)
     eligible = data.obs["source_file"].astype(str).isin(source_paths).to_numpy()
     if active_only:
         eligible &= data.cell_keep_mask()
@@ -203,7 +206,8 @@ def sum_cell_frames(data, source_paths, *, count=20, seed=42, active_only=True, 
     if progress:
         progress(len(source_paths) / (len(source_paths) + 1), f"叠加 {experiment.size()} 个 MS1 细胞帧")
     summed = sum_spec(experiment, mz_range=mz_range, resolution_200=resolution_200, points_per_fwhm=points_per_fwhm,
-                      centroid_profile=processing.get("centroid_profile"), lockmass_factors=factors or None)
+                      centroid_profile=processing.get("centroid_profile"), lockmass_factors=factors or None,
+                      backend=backend)
     mz, intensity = summed.get_peaks()
     if progress:
         progress(1., "细胞帧叠加完成")

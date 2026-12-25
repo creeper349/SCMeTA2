@@ -19,18 +19,24 @@ def chromatogram_preview(
     mz_range=None,
     centroid_profile=None,
     lockmass=None,
+    backend="auto",
 ):
     """Preview acquisition TIC and either raw windows or the workflow's processed EIC."""
     from scMM.file.io import load_single_file
     from scMM.file.trim import selected_frames
 
+    references = np.atleast_1d(reference_mz).astype(float)
+    if references.size and backend == "native":
+        from scMM.file._acceleration import native_kernels
+        native_kernels(backend)
     if progress_callback is not None:
         progress_callback(0., "读取质谱文件")
     exp, metadata = load_single_file(
         str(path), format="auto", msconvert_path=msconvert_path
     )
-    references = np.atleast_1d(reference_mz).astype(float)
-    if references.size and any(v is not None for v in (eic_settings, centroid_profile, mz_range, lockmass)):
+    if references.size and (backend != "auto" or any(
+        v is not None for v in (eic_settings, centroid_profile, mz_range, lockmass)
+    )):
         from scMM.file.eic import align_file_eic
         from scMM.file.lockmass import LockMassConfig, correction_factors, fit_lockmass
         from scMM.file.profile import frame_summary
@@ -40,13 +46,13 @@ def chromatogram_preview(
             eic_settings = {"extraction_method": "window"}
         calibration = fit_lockmass(exp, LockMassConfig.from_settings(lockmass), path, {}, resolution,
                                    None if progress_callback is None else
-                                   lambda fraction, message: progress_callback(.2 * fraction, message))
+                                   lambda fraction, message: progress_callback(.2 * fraction, message), backend=backend)
         updates = (None if progress_callback is None else
                    lambda fraction: progress_callback(.2 + .78 * fraction, f"提取 TIC / EIC · {Path(path).name}"))
         values, frames = align_file_eic(
             path, exp, references, ppm, resolution=resolution, settings={**EIC_DEFAULTS, **eic_settings},
             centroid_profile=centroid_profile, mz_range=mz_range, lockmass_factors=correction_factors(calibration),
-            include_ms2=not exclude_ms2, collect_tic=True, progress_callback=updates,
+            include_ms2=not exclude_ms2, collect_tic=True, progress_callback=updates, backend=backend,
         )
         traces = pd.DataFrame({"scan": np.arange(len(frames)), "frame_id": frames.index,
                                "rt": frames["rt"].to_numpy(), "tic": frames["tic"].to_numpy()})
@@ -168,11 +174,15 @@ def cell_detection_preview(
     reference_mode="union",
     msconvert_path=None,
     progress_callback=None,
+    backend="auto",
     **kwargs,
 ):
     """Run the production cell detector and return reference traces for preview."""
     from scMM.file.data import CyESIData
 
+    if backend == "native":
+        from scMM.file._acceleration import native_kernels
+        native_kernels(backend)
     captured = {}
 
     def hook(stage, payload):
@@ -205,6 +215,7 @@ def cell_detection_preview(
         reference_mode=reference_mode,
         msconvert_path=msconvert_path,
         debug_hook=hook,
+        backend=backend,
         show_progress=False,
         progress_callback=progress_callback,
         **kwargs,

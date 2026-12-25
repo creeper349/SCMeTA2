@@ -1,7 +1,7 @@
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 """Native scan kernels. Each worker writes to a private spectrum or a distinct row."""
 import numpy as np
-from libc.math cimport exp, fabs, isfinite
+from libc.math cimport INFINITY, exp, fabs, isfinite
 
 include "_centroids.pxi"
 include "_overlap.pxi"
@@ -77,6 +77,38 @@ def nearest(const double[::1] x, const float[::1] y, const double[::1] targets,
     if m:
         with nogil:
             _nearest(&x[0], &y[0], n, &targets[0], &order[0], m, ppm, &row[0])
+
+
+def legacy_max(const double[::1] x, const float[::1] y, const double[::1] targets,
+               const Py_ssize_t[::1] order, double ppm, float[::1] row):
+    """Assign each peak to its closest target in ppm and retain each target's maximum."""
+    cdef Py_ssize_t n = x.shape[0], m = targets.shape[0]
+    cdef Py_ssize_t i, j = 0, selected, col
+    cdef double mass, left, right
+    if n != y.shape[0] or m != row.shape[0] or m != order.shape[0]:
+        raise ValueError("Invalid centroid array dimensions.")
+    if not m:
+        return
+    with nogil:
+        for i in range(n):
+            mass = x[i]
+            if not isfinite(mass):
+                continue
+            if j and targets[j-1] >= mass:
+                # Unsorted file peaks can move the lower bound backwards.
+                j = _seek(&targets[0], j, 0, mass, True)
+            else:
+                j = _seek(&targets[0], m, j, mass, m > 32*n)
+            left = fabs(mass - targets[j-1]) / targets[j-1] * 1.e6 if j else INFINITY
+            right = fabs(mass - targets[j]) / targets[j] * 1.e6 if j < m else INFINITY
+            selected = j - 1 if left <= right else j
+            if selected < 0 or selected >= m or not (left <= ppm or right <= ppm):
+                continue
+            col = order[selected]
+            if col < 0 or col >= m:
+                raise IndexError("Invalid EIC column.")
+            if y[i] >= row[col] or y[i] != y[i]:
+                row[col] = y[i]
 
 
 cdef bint _sample(const double* x, const float* y, Py_ssize_t n, const double* targets,
