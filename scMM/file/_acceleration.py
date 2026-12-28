@@ -9,7 +9,8 @@ except (ImportError, OSError):
 
 def _supports_scan_batches(module):
     batch = getattr(module, "ScanBatch", None)
-    return hasattr(module, "legacy_max") and all(hasattr(batch, key) for key in ("eic", "prepare_sum", "add_tile"))
+    return (hasattr(module, "legacy_max") and hasattr(module, "pulse_boundaries")
+            and all(hasattr(batch, key) for key in ("eic", "prepare_sum", "add_tile")))
 
 
 def native_kernels(backend="auto"):

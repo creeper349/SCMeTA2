@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 import pyopenms as oms
 
-from .acquisition import resolve_ms_files
 from .graph_job import frame_files, run_processing_graph
 from ..util.memory import _release_memory_to_os
 from ..util.parallel import worker_count
@@ -21,18 +20,16 @@ from .lockmass import LockMassConfig, correction_factors, fit_lockmass, lockmass
 from .mass_axis import cluster_mass_axes, read_mass_axis
 from .profile import centroid_profile_settings, frame_summary
 from .quantification import quantify_file, read_trace
+from .reference_height import height_message, height_report, reference_limits
 from .raw_batch import RawExperiment, open_batch
 from .trim import ranges_for_file
 from ..processing_graph import (
     NODE_DEFAULTS, NODE_TYPES, OVERLAP_DEFAULTS,
-    mass_expression_inputs, parse_mass_expression, reference_height_settings,
+    mass_expression_inputs, parse_mass_expression,
 )
 from ..util.peak import (
-    background_pulse_heights, detect_cell_windows, filter_spectrum, reference_matches,
+    detect_cell_windows, exclude_low_reference_windows, filter_spectrum, reference_matches, retain_cell_windows,
 )
-
-
-MIN_BACKGROUND_PULSES = 200
 
 
 @dataclass
@@ -60,6 +57,7 @@ class FrameSource:
     exclude_ms2: bool
     lockmass: LockMassConfig | None
     centroid_profile: dict | None = None
+    eic_padding: dict | None = None
 
 
 @dataclass
@@ -111,21 +109,6 @@ def _reference_values(values, bounds):
     if masses.ndim != 1 or not len(masses) or not np.all((masses > bounds[0]) & (masses < bounds[1])):
         raise ValueError(f"Reference m/z must lie strictly between {bounds[0]:g} and {bounds[1]:g}.")
     return masses
-
-
-def _exclude_low_reference_windows(detection):
-    """Keep earlier QC labels and keep rejected pulse frames out of noise estimates."""
-    before = detection["reference_confirmed_before_height"]
-    keep = ~before | detection["reference_confirmed"]
-    if keep.all():
-        return
-    detection["noise_exclusion_mask"] = detection["cell_mask"]
-    labels = np.r_[0, np.cumsum(keep) * keep][detection["labeled_mask"]]
-    detection.update(labeled_mask=labels, cell_mask=labels > 0)
-    detection["window_ranges"] = [window for window, retained in zip(detection["window_ranges"], keep) if retained]
-    for key in ("peak_frames", "reference_confirmed", "reference_confirmed_before_height",
-                "reference_apex_frames", "reference_peak_snr", "reference_peak_fwhm_s"):
-        detection[key] = detection[key][keep]
 
 
 def _merge_mass_axes(axes, operation, ppm):
@@ -235,6 +218,8 @@ def _merge_mass_expression(inputs, expression, ppm, files):
 
 
 class ProcessingRun:
+    trial = False
+
     def __init__(self, config, assets, directory, *, save_preview, metadata, workers=None):
         self.config = config
         self.assets = assets
@@ -295,7 +280,7 @@ class ProcessingRun:
 
             yield path, getattr(self, method)(path, *args, report=local)
 
-    def source(self, path, frames, report, *, centroids=False, reference=None, threads=0):
+    def source(self, path, frames, report, *, centroids=False, reference=None, threads=0, eic=False):
         self.active_path = path
         selection = ranges_for_file(path, self.config.file_ranges, rt_range=self.config.rt_range,
                                     frame_range=self.config.frame_range)
@@ -318,11 +303,21 @@ class ProcessingRun:
         elif isinstance(self.experiment, RawExperiment):
             self.experiment.set_worker_limit(reader_limit)
         calibration_key = (path, frames.lockmass, frames.resolution)
-        if frames.lockmass is not None and calibration_key not in self.calibrations:
-            self.calibrations[calibration_key] = fit_lockmass(self.experiment, frames.lockmass, path, selection,
+        calibrate = frames.lockmass is not None and calibration_key not in self.calibrations
+        context = selection
+        padding = (frames.eic_padding or {}).get(path)
+        if padding and (eic or calibrate):
+            from .trial import padded_selection
+
+            context = padded_selection(self.experiment, selection, self.config.file_ranges[str(path)], padding,
+                                       include_ms2=not frames.exclude_ms2)
+        if calibrate:
+            self.calibrations[calibration_key] = fit_lockmass(self.experiment, frames.lockmass, path, context,
                                                              frames.resolution,
                                                              lambda value, message: report(.35 + .65 * value, message),
                                                              backend=self.config.backend)
+        if eic:
+            selection = context
         return self.experiment, {**selection, "include_ms2": not frames.exclude_ms2,
                                  "lockmass_factors": correction_factors(self.calibrations.get(calibration_key))}
 
@@ -430,7 +425,8 @@ class ProcessingRun:
                 and frames.lockmass is None and not params["overlap_deconvolution"]):
             reference = (target.mz, traces.ppm)
         experiment, selection = self.source(path, frames, lambda x, msg: report(.12 * x, msg),
-                                            centroids=use_tables, reference=reference, threads=params["compute_threads"])
+                                            centroids=use_tables, reference=reference, threads=params["compute_threads"],
+                                            eic=True)
         if isinstance(experiment, RawExperiment):
             if preview:
                 experiment.finish_tic()
@@ -499,8 +495,8 @@ class ProcessingRun:
             target = traces.axis_for(path)
             disk = len(files) > 1 and target.source != "reference"
             request = replace(traces, axis=MassAxis(target.mz, target.source), frames={}, metadata={})
-            jobs[path] = (request, self.save_preview and collect_tic and i == 0,
-                          self.directory / f"{key}-{i}.npy" if disk else None)
+            preview = self.trial or (self.save_preview and collect_tic and i == 0)
+            jobs[path] = (request, preview, self.directory / f"{key}-{i}.npy" if disk else None)
         readers = self.workers.limit(params["file_workers"], files)
         processes = self.workers.limit(denoise_workers, files)
         method = "_trace_file"
@@ -540,103 +536,53 @@ class ProcessingRun:
                 self.overlap_qc.setdefault(key, {})[str(i)] = {"path": str(path), **qc}
         return traces
 
-    def _blank_pulse_heights(self, blanks, traces, axis, columns, baseline_window):
-        source = traces.source
-        samples = []
-        for path in blanks:
-            self.active_path = path
-            experiment, _ = load_single_file(str(path), format="auto", msconvert_path=self.config.msconvert_path or None)
-            factors = None
-            if source.lockmass is not None:
-                record = fit_lockmass(experiment, source.lockmass, path, {}, source.resolution, backend=self.config.backend)
-                factors = correction_factors(record)
-            values, _ = self._align_eic(path, experiment, axis, traces, include_ms2=not source.exclude_ms2,
-                                        lockmass_factors=factors)
-            samples.append(background_pulse_heights(values.iloc[:, columns].to_numpy(dtype=np.float32), baseline_window))
-            del experiment, values
-        return [np.concatenate(parts) for parts in zip(*samples)] if samples else [np.empty(0) for _ in columns]
-
-    @staticmethod
-    def _choose_reference_heights(refs, mode, height, overrides, blank, intervals):
-        selected, records = [], {}
-        for i, mz in enumerate(refs):
-            fallback = next((value for mass, value in overrides.items() if abs(mass - mz) <= 5e-7), height)
-            if mode == "manual":
-                cutoff, source = fallback, "manual"
-            elif len(blank[i]) >= MIN_BACKGROUND_PULSES:
-                cutoff, source = np.quantile(blank[i], .99), "blank"
-            elif len(intervals[i]) >= MIN_BACKGROUND_PULSES:
-                cutoff, source = np.quantile(intervals[i], .99), "interval"
-            else:
-                cutoff, source = fallback, "fallback"
-            if cutoff is None:
-                message = ("Enter a minimum peak height" if mode == "manual"
-                           else "Too few background pulses. Enter a fallback peak height")
-                raise ValueError(f"m/z {mz:g} — {message}.")
-            selected.append(float(cutoff))
-            records[str(i)] = {"mz": float(mz), "minimum": float(cutoff), "source": source,
-                               "blank_pulses": len(blank[i]), "interval_pulses": len(intervals[i])}
-        return selected, records
-
     def cells(self, traces, params, report, *, allow_unobserved=False):
         refs = _reference_values(params["reference_mz"], traces.source.bounds)
         all_refs = []
         threshold = params["reference_snr_threshold"]
-        mode, height, overrides, blank_paths, ranges = reference_height_settings(params.get("reference_height"))
-        blanks = resolve_ms_files(blank_paths) if mode == "auto" else []
-        if mode == "auto":
-            missing = [path for path in blank_paths if Path(path).expanduser().resolve() not in blanks]
-            if missing:
-                raise ValueError(f"Calibration blank files are unavailable: {', '.join(missing)}")
-        if set(blanks) & traces.frames.keys():
-            raise ValueError("Calibration blanks must be separate from the sample files.")
-        detected, height_qc, blank_cache = {}, {}, {}
+        settings = params.get("reference_height")
+        detected, height_qc = {}, {}
         for i, path in enumerate(traces.frames):
             self.active_path = path
             target = traces.axis_for(path)
             current_refs = refs if target.reference_mz is None else _reference_values(target.reference_mz, traces.source.bounds)
             all_refs.extend(current_refs.tolist())
             values = traces.read(path)
-            minimum = None
-            if mode != "off":
-                columns, _, matched = reference_matches(values.columns, current_refs, traces.ppm)
-                if not matched.all():
-                    raise ValueError(f"{path.name}: reference m/z outside EIC matching tolerance: {current_refs[~matched].tolist()}.")
-                blank = intervals = [np.empty(0) for _ in columns]
-                if mode == "auto":
-                    cache_key = (id(target), tuple(columns))
-                    if blanks:
-                        if cache_key not in blank_cache:
-                            report((i + .05) / len(traces.frames), "Reading calibration blanks")
-                            blank_cache[cache_key] = self._blank_pulse_heights(
-                                blanks, traces, target, columns, params["baseline_window"])
-                            self.active_path = path
-                        blank = blank_cache[cache_key]
-                    if ranges:
-                        rt = traces.metadata[path]["rt"].to_numpy()
-                        in_background = np.logical_or.reduce([(rt >= start) & (rt <= stop) for start, stop in ranges])
-                        intervals = background_pulse_heights(
-                            values.iloc[:, columns].to_numpy(dtype=np.float32), params["baseline_window"], in_background)
-                try:
-                    minimum, calibration = self._choose_reference_heights(current_refs, mode, height, overrides, blank, intervals)
-                except ValueError as error:
-                    raise ValueError(f"{path.name}: {error}") from error
+            factors = None
+            if settings and settings.get("mode") == "noise":
+                report((i + .1) / len(traces.frames), f"{path.name} · 读取参考离子处的谱图噪声")
+                source = traces.source
+                factors = correction_factors(self.calibrations.get((path, source.lockmass, source.resolution)))
+            limit_values = values
+            if self.trial and settings and settings.get("mode") == "quantile":
+                limit_values = values.iloc[self.interval(traces, path)]
+            minimum, calibration = reference_limits(
+                path, limit_values, current_refs, settings, traces.ppm,
+                native_ids=traces.metadata[path].get("native_id"), factors=factors,
+            )
             result = detect_cell_windows(
                 values, current_refs, reference_mode=params["reference_mode"], ppm_tolerance=traces.ppm,
                 baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                 cell_signal_threshold=params["cell_threshold"], reference_noise_floor=params["reference_noise_floor"],
                 reference_snr_threshold=params["feature_snr"] if threshold is None else threshold,
-                reference_min_height=minimum, rt_seconds=traces.metadata[path].get("rt"), backend=self.config.backend,
+                reference_min_height=minimum, trim_half_height=params["trim_half_height"],
+                rt_seconds=traces.metadata[path].get("rt"), backend=self.config.backend,
+                reference_diagnostics=self.trial,
             )
+            if self.trial:
+                core = self.interval(traces, path)
+                peaks = result["peak_frames"]
+                retain_cell_windows(result, (peaks >= core.start) & (peaks < core.stop))
             confirmed = result["reference_confirmed"]
             message = f"{path.name} · 参考离子判定通过 {int(confirmed.sum())}/{len(confirmed)}"
             if minimum is not None:
-                before, after = int(result["reference_confirmed_before_height"].sum()), int(result["reference_confirmed"].sum())
-                height_qc[str(i)] = {"path": str(path), "before": before, "after": after, "references": calibration,
-                                     "blanks": "\n".join(map(str, blanks)),
-                                     "background_minutes": params["reference_height"].get("background_minutes", "")}
-                _exclude_low_reference_windows(result)
-                message += f" · pulse height {before} → {after}"
+                if self.trial:
+                    result["reference_min_height"] = np.broadcast_to(minimum, result["reference_signal"].shape)
+                    result["height_rejected"] = result["peak_frames"][result["reference_confirmed_before_height"] & ~confirmed]
+                exclude_low_reference_windows(result)
+                qc = height_report(path, result, calibration)
+                height_qc[str(i)] = qc
+                message += " · " + height_message(qc)
             detected[path] = result
             report((i + 1) / len(traces.frames), message)
         if not allow_unobserved and isinstance(traces.axis, MassAxis) and traces.axis.source == "reference" and not any(
@@ -777,7 +723,8 @@ class ProcessingRun:
             objects.append(obj)
             report((i + 1) / (len(traces.frames) + int(batch)),
                    f"{path.name} · {obj.n_obs} 个候选事件 · 特征保留 {obj.n_vars}/{len(axis.mz)}"
-                   f" · SNR ≥ {feature_snr:g} · 零值比例 ≤ {params['max_zero_fraction']:.1%}")
+                   f" · SNR ≥ {feature_snr:g} · 零值比例 ≤ {params['max_zero_fraction'] * 100:g}%"
+                   + (f" · S ≥ {params['feature_enrichment_min']:g}" if params["feature_enrichment_min"] > -1 else ""))
 
         self.active_path = None
         axis = traces.axis_for(records[0][0])
@@ -912,6 +859,8 @@ def _execute_plan(plan, context, files, common, *, batch, report):
     max_zero_fraction = output_node.get("parameters", {}).get("max_zero_fraction", common["max_zero_fraction"])
     denoise_node, denoise_inputs = nodes[output_inputs["peaks"]]
     denoise_params = {**NODE_DEFAULTS, **common, **denoise_node.get("parameters", {})}
+    denoise_params["feature_enrichment_min"] = output_node.get("parameters", {}).get(
+        "feature_enrichment_min", common["feature_enrichment_min"])
     denoise_workers = denoise_params["file_workers"]
     feature_snr = denoise_params["feature_snr"]
     pipeline_enabled = os.getenv("SCMM_V12", "1").lower() not in {"0", "false", "off"}
@@ -924,7 +873,10 @@ def _execute_plan(plan, context, files, common, *, batch, report):
         params["centroid_profile"] = {**(common.get("centroid_profile") or {}),
                                       **(individual.get("centroid_profile") or {})}
         try:
-            return _frame_source(files, params, batch=batch)
+            source = _frame_source(files, params, batch=batch)
+            if context.trial:
+                source.eic_padding = context.padding
+            return source
         except Exception as error:
             if hasattr(error, "add_note"):
                 error.add_note(f"有效质谱帧 ({node['id']}) · 检查文件选择、质量范围与重建参数")
@@ -938,8 +890,10 @@ def _execute_plan(plan, context, files, common, *, batch, report):
     if prefetch and feature_params["compute_threads"] != 1:
         context.tic_source = output_source
     want_inline = _prefer_inline(denoise_params, feature_params)
-    pipeline_enabled = (pipeline_enabled and (denoise_workers != 1 or want_inline)
+    pipeline_enabled = (pipeline_enabled and not context.trial and (denoise_workers != 1 or want_inline)
                         and consumers[denoise_inputs["eic"]] == 1)
+    if context.trial:
+        plan = context.active_plan
     for i, (node, wires) in enumerate(plan):
         key, kind = node["id"], node["kind"]
         context.active_path = None
@@ -960,7 +914,10 @@ def _execute_plan(plan, context, files, common, *, batch, report):
         params = {**NODE_DEFAULTS, **common, **node.get("parameters", {})}
         inputs = {port: outputs[parent] for port, parent in wires.items()}
         try:
-            if kind == "frames":
+            if context.trial and key in context.reuse:
+                value, params = context.reuse[key]
+                step(1., "复用试算结果")
+            elif kind == "frames":
                 value = output_source if node is feature_frames else frame_source(node)
                 params["files"] = [str(path) for path in value.files]
                 params["centroid_profile"] = value.centroid_profile
@@ -1026,6 +983,7 @@ def _execute_plan(plan, context, files, common, *, batch, report):
             elif kind == "cell_logic":
                 value = context.combine_windows(inputs, wires, params["logic_operation"], step)
             elif kind == "denoise":
+                params["feature_enrichment_min"] = denoise_params["feature_enrichment_min"]
                 value = context.denoise(inputs["eic"], inputs["cells"], params, step,
                                         max_zero_fraction=max_zero_fraction)
             elif kind == "quantify":
@@ -1038,7 +996,9 @@ def _execute_plan(plan, context, files, common, *, batch, report):
             raise
         effective[key] = {name: params[name] for name in NODE_TYPES[kind][3]}
         outputs[key] = value
-        if context.save_preview:
+        if context.trial:
+            context.capture(node, wires, value, params)
+        elif context.save_preview:
             if kind in {"sum_spectra", "sum_file_spectra"}:
                 windows = inputs.get("cells")
                 summed.append((key, inputs["frames"], windows.reference_mz if windows is not None else (), value))
@@ -1053,5 +1013,6 @@ def _execute_plan(plan, context, files, common, *, batch, report):
             if not consumers[parent]:
                 outputs.pop(parent)
         step(1.)
-    context.retain_spectra(value, summed, picked)
+    if not context.trial:
+        context.retain_spectra(value, summed, picked)
     return value, previews, effective

@@ -104,8 +104,8 @@ def _state(st):
         "preview_chrom": None,
         "preview_spectrum": None,
         "preview_cells": None,
-        "input_path": input_default,
-        "preview_path": preview_default,
+        "input_path": st.session_state.get("formal_input_path", input_default),
+        "preview_path": st.session_state.get("last_preview_path", preview_default),
         "completed_steps": set(),
         "background_job": None,
         "h5ad_path": None,
@@ -389,14 +389,15 @@ def _task_header(st):
         st.info(f"{tr(stopped)} · {tr('任务已停止')}")
 
 
-def _execute(st, terminal, title, function, completed_step=None, *, on_success=None, workflow=None):
+def _execute(st, terminal, title, function, completed_step=None, *, on_success=None, workflow=None,
+             remember_inputs=True):
     from scMM.background import BackgroundJob
 
     _poll_background(st, terminal)
     if st.session_state.get("background_job") is not None:
         st.info("当前任务正在运行，完成后可开始下一项计算。")
         return None
-    if workflow is not None:
+    if workflow is not None and remember_inputs:
         from scMM.workflow_ui import WORKFLOW_WIDGETS
 
         st.session_state.workflow_widget_snapshot = {
@@ -763,11 +764,12 @@ def _heatmap_color_controls(st, figure, key, *, configured=False):
     return with_heatmap_limits(figure, *limits)
 
 
-def _plotly_with_export(st, figure, key, *, container=None, height=None, render=True, redraw=None):
+def _plotly_with_export(st, figure, key, *, container=None, height=None, render=True, redraw=None,
+                        inline_export=False, zoom_constrained=False):
     """Render a chart and return the figure with its display settings applied."""
     from scMM.i18n import english_plot_label
     from scMM.plot.interaction import constrain_zoom
-    if redraw is None:
+    if redraw is None and not zoom_constrained:
         constrain_zoom(figure)
     target = container or st
     is_heatmap = any(trace.type == "heatmap" for trace in figure.data)
@@ -779,7 +781,8 @@ def _plotly_with_export(st, figure, key, *, container=None, height=None, render=
             return
     if render:
         target.plotly_chart(figure, width="stretch", key=f"{key}_plotly", height=height or "content")
-    if not target.button("图片导出", key=f"{key}_export_open"):
+    opener = target.toggle if inline_export else target.button
+    if not opener("图片导出", key=f"{key}_export_open"):
         return figure
 
     default_titles = {
@@ -791,7 +794,6 @@ def _plotly_with_export(st, figure, key, *, container=None, height=None, render=
     metadata = figure.layout.meta if isinstance(figure.layout.meta, dict) else {}
     default_title = metadata.get("scmm_export_title") or english_plot_label(figure.layout.title.text) or default_titles.get(key, "")
 
-    @persistent_dialog(st, "图片设置与预览", width="large")
     def export_dialog():
         controls, preview = st.columns([1, 1.2])
         preview, render_button, save_button = figure_preview(preview)
@@ -886,12 +888,16 @@ def _plotly_with_export(st, figure, key, *, container=None, height=None, render=
                     palette = CONTOUR_PALETTES
                 original = metadata.get("scmm_cmap", "viridis")
                 cmap = original
-                if key != "numeric_association" or metadata.get("scmm_density_style"):
+                spectrum = metadata.get("scmm_plot") == "cell_spectrum"
+                if not spectrum and (key != "numeric_association" or metadata.get("scmm_density_style")):
                     cmap = a.selectbox("cmap", palette, index=palette.index(original) if original in palette else 0,
                                        key=f"{key}_cmap")
                 params = dict(width=width, height=height_value, dpi=dpi, font_family=font_family,
                               font_size=font_size, title=title, xlabel=xlabel, ylabel=ylabel, cmap=cmap,
                               xlim=None, ylim=None, marker_size=20, alpha=.8)
+                if spectrum:
+                    params["line_color"] = a.color_picker("谱峰颜色", "#2563eb", key=f"{key}_line_color")
+                    params["line_width"] = b.number_input("线宽（pt）", .1, 20., .9, .1, key=f"{key}_linewidth")
                 if metadata.get("scmm_trend_colors"):
                     line, point = metadata["scmm_trend_colors"]
                     params["line_width"] = b.number_input("线宽（pt）", .1, 20., 1.5, .1, key=f"{key}_linewidth")
@@ -942,7 +948,10 @@ def _plotly_with_export(st, figure, key, *, container=None, height=None, render=
             else:
                 st.caption("调整参数后点击预览，再下载对应图像。SVG 保留可编辑文字。")
 
-    export_dialog()
+    if inline_export:
+        export_dialog()
+    else:
+        persistent_dialog(st, "图片设置与预览", width="large")(export_dialog)()
     return figure
 
 
@@ -983,6 +992,10 @@ def _plot_embedding(
     elif color_mode == "feature":
         color = f"intensity: {feature}"
         frame[color] = _dense(data[:, feature].X).ravel()
+    row_column = "__scmm_row"
+    while row_column in frame.columns:
+        row_column += "_"
+    frame[row_column] = np.arange(data.n_obs)
     if data.uns.get("analysis_source_files") is not None:
         frame = frame.loc[data.cell_keep_mask()]
     continuous = color is not None and pd.api.types.is_numeric_dtype(frame[color])
@@ -998,6 +1011,7 @@ def _plot_embedding(
         y="dimension 2",
         color=plot_color,
         hover_name=frame.index[valid],
+        custom_data=[row_column],
         hover_data={color: True, "__scaled_color": False} if continuous and color_scale != "linear" else None,
         render_mode="webgl",
         color_continuous_scale=cmap,
@@ -1017,7 +1031,8 @@ def _plot_embedding(
                                                   tickvals=color_coordinates(raw_ticks, color_scale, linthresh),
                                                   ticktext=[f"{value:.4g}" for value in raw_ticks]))
         if not valid.all():
-            gray = px.scatter(frame.loc[~valid], x="dimension 1", y="dimension 2", hover_name=frame.index[~valid], hover_data=[color])
+            gray = px.scatter(frame.loc[~valid], x="dimension 1", y="dimension 2", hover_name=frame.index[~valid],
+                              hover_data=[color], custom_data=[row_column])
             for trace in gray.data:
                 trace.marker.color = "#b8b8b8"
                 trace.name = "非正值 / 缺失值" if color_scale == "log10" else "缺失值"
@@ -1040,7 +1055,12 @@ def _plot_embedding(
     if one_dimension:
         figure.update_yaxes(title_text="", showticklabels=False, showgrid=False, zeroline=False)
     figure.update_layout(height=650, margin=dict(l=10, r=10, t=30, b=10))
-    _plotly_with_export(st, figure, chart_key or f"embedding_{_safe_filter_suffix(key, 'embedding')}")
+    name = chart_key or f"embedding_{_safe_filter_suffix(key, 'embedding')}"
+    if not hasattr(st, "plotly_chart"):
+        return _plotly_with_export(st, figure, name)
+    from scMM.cell_view import inspect_embedding
+    inspect_embedding(st, data, figure, name)
+    _plotly_with_export(st, figure, name, render=False, zoom_constrained=True)
 
 
 def _mass_axis_downloads(st, name, payload, *, key):
@@ -1085,17 +1105,69 @@ def _data_file_tools(st, data):
                                    "candidate_mz_union.csv", "text/csv", key="data_download_mz_union", on_click="ignore")
 
 
+def _show_data_result(state, data, path, source):
+    state.update(data=data, h5ad_path=path, result_source=source, open_data_results=True, data_result_notified=False,
+                 preview_chrom=None, preview_spectrum=None, preview_cells=None,
+                 last_preview_path="", preview_locations={}, preview_sections={}, saved_signal_views={})
+    for key in ("preview_selected_source", "preview_source_file", "preview_path", "preview_view",
+                "preview_tic_sections", "preview_events_sections", "preview_frame_target"):
+        state.pop(key, None)
+
+
+def _data_view(st):
+    from scMM.i18n import tr
+
+    state = st.session_state
+    labels = ["文件处理", "结果查看"]
+    if state.pop("open_data_results", False):
+        state.data_view = tr(labels[1])
+        state.preview_view = tr("TIC / EIC" if state.data.uns.get("eic_preview") else "处理后叠加谱 / 特征")
+    elif state.get("data_view") not in [tr(label) for label in labels]:
+        state.data_view = tr(labels[int(state.get("data_results_active", False))])
+    editor, results = st.tabs(labels, key="data_view", on_change="rerun")
+    state.data_results_active = results.open
+    return editor, results
+
+
+def _result_heading(st, data):
+    from scMM.i18n import tr
+
+    summary, back = st.columns([5, 1.2], vertical_alignment="center")
+    if data is None:
+        summary.caption("选择原始质谱文件查看 TIC、EIC、MS1 质谱及细胞脉冲。")
+    else:
+        count = len(data.uns.get("files", {}))
+        if not count and "source_file" in data.obs:
+            count = data.obs["source_file"].nunique()
+        source = st.session_state.get("result_source") or data.uns.get("file_meta", {}).get("name", "")
+        summary.caption(tr("{0} · {1} 个源文件 · {2} 个细胞 · {3} 个特征").format(
+            source or tr("当前数据"), count or "—", f"{data.n_obs:,}", f"{data.n_vars:,}"))
+    back.button("返回文件处理", key="back_to_processing", width="stretch",
+                on_click=lambda: st.session_state.update(data_view=tr("文件处理")))
+
+
 def page_data():
     import streamlit as streamlit
     from scMM.i18n import localize
     st = localize(streamlit)
 
+    st.header("数据导入与峰提取")
+    editor, results = _data_view(st)
+    if results.open:
+        with results:
+            _result_heading(st, st.session_state.data)
+            page_preview()
+    else:
+        with editor:
+            _processing_editor(st)
+
+
+def _processing_editor(st):
     from scMM.processing_graph import DEFAULT_WORKFLOW_TEMPLATE
 
     for key, value in st.session_state.pop("workflow_widget_snapshot", {}).items():
         st.session_state[key] = value
 
-    st.header("数据导入与 CyESI 峰提取")
     st.caption("选择数据文件或文件夹开始分析，也可打开已有结果。")
     _pipeline_status(st)
     terminal = _terminal(st)
@@ -1115,6 +1187,7 @@ def page_data():
     default_template = legacy_batch_templates.get(configured_mode, DEFAULT_WORKFLOW_TEMPLATE)
     if configured_mode in legacy_batch_templates:
         configured_mode = "批量文件 / 文件夹"
+    configured_mode = st.session_state.get("formal_input_mode", configured_mode)
     mode_index = list(modes).index(configured_mode) if configured_mode in modes else 0
     label = st.radio("输入模式", list(modes), index=mode_index, help=mode_help, key="data_input_mode_widget", horizontal=True)
     mode = modes[label]
@@ -1128,6 +1201,8 @@ def page_data():
     else:
         input_path = path_field.text_input("已选择路径", key="input_path", help=_parameter("data.input_path", "")[1])
 
+    st.session_state.formal_input_mode = label
+    st.session_state.formal_input_path = input_path
     if mode == "h5ad":
         uploaded = st.file_uploader("也可以从浏览器上传 H5AD", type=["h5ad"], help=_parameter("data.upload_h5ad", None)[1])
 
@@ -1152,10 +1227,10 @@ def page_data():
 
         if action.button("加载 H5AD", type="primary", width="stretch"):
             source_path = str(Path(input_path).expanduser().resolve()) if input_path and uploaded is None else None
+            source = uploaded.name if uploaded else source_path
             result = _execute(st, terminal, "加载 H5AD", load_h5ad, "data",
-                              on_success=lambda result: st.session_state.update(data=result, h5ad_path=source_path))
+                              on_success=lambda result: _show_data_result(st.session_state, result, source_path, source))
             if result is not None:
-                st.session_state.data = result
                 st.rerun()
         if data is not None:
             _data_file_tools(st, data)
@@ -1171,8 +1246,10 @@ def page_data():
     sources = snapshot[0]
     output_default = str(sources[0].with_suffix(".h5ad") if sources else Path(fallback).expanduser().resolve())
     state = st.session_state
-    if "processing_output_path" not in state or not state.get("processing_output_manual", False):
+    if not state.get("processing_output_manual", False):
         state.processing_output_path = output_default
+    elif "processing_output_path" not in state:
+        state.processing_output_path = state.get("formal_output_path", output_default)
     def mark_output_path():
         state.processing_output_manual = True
 
@@ -1183,6 +1260,7 @@ def page_data():
     options, crop = st.columns(2, gap="medium")
     with crop:
         file_ranges = render_trim_tool(st, crop_paths, terminal, snapshot=snapshot)
+        state.formal_file_ranges = file_ranges
     with section(options, "输出与运行设置"):
         output_tools, output_reset = st.columns(2)
         if output_tools.button("📁 选择 H5AD 输出文件夹"):
@@ -1192,8 +1270,11 @@ def page_data():
             state.processing_output_path = output_default
         output_path = st.text_input("H5AD 输出路径", key="processing_output_path", help=output_help,
                                     on_change=mark_output_path)
+        state.formal_output_path = output_path
         metadata_default, metadata_help = _parameter("data.metadata_path", "")
-        metadata = st.text_input("样本元数据 CSV（可选）", value=str(metadata_default), key="data_metadata_csv", help=metadata_help)
+        metadata = st.text_input("样本元数据 CSV（可选）", value=state.get("formal_metadata_csv", str(metadata_default)),
+                                 key="data_metadata_csv", help=metadata_help)
+        state.formal_metadata_csv = metadata
         try:
             require_gui_kernels()
             ready = True
@@ -1220,9 +1301,9 @@ def page_data():
 
     if action.button("开始峰提取", type="primary", width="stretch", disabled=not ready):
         result = _execute(st, terminal, "CyESI 峰提取", process, "data", workflow=graph,
-                          on_success=lambda result: st.session_state.update(data=result[0], h5ad_path=str(result[1].resolve())))
+                          on_success=lambda result: _show_data_result(st.session_state, result[0],
+                                                                      str(result[1].resolve()), str(result[1])))
         if result is not None:
-            st.session_state.data = result[0]
             st.rerun()
 
     from scMM import plugin_ui
@@ -1230,24 +1311,54 @@ def page_data():
     if data is not None:
         _data_file_tools(st, data)
 
-def _preview_source(st):
+def _preview_source_paths(state):
     from scMM.file.acquisition import resolve_ms_files
-    paths = [p.strip().strip('"') for p in st.session_state.get("input_path", "").splitlines() if p.strip()]
-    files = [str(path) for path in resolve_ms_files(paths)]
+
+    data = state.data
+    files = {}
+    if data is not None:
+        excerpt = data.uns.get("eic_preview", {})
+        if excerpt.get("source_file"):
+            files[excerpt["source_file"]] = excerpt.get("source_path", "")
+        for name, metadata in data.uns.get("files", {}).items():
+            files[name] = metadata.get("path") or files.get(name, "")
+        if "source_file" in data.obs:
+            for name in data.obs["source_file"].dropna().unique():
+                files.setdefault(str(name), "")
+    if not files:
+        paths = [p.strip().strip('"') for p in state.get("input_path", "").splitlines() if p.strip()]
+        files = {str(path): str(path) for path in resolve_ms_files(paths)}
+    return files
+
+
+def _preview_source(st):
+    state = st.session_state
+    files = _preview_source_paths(state)
     if files:
-        browse, source, field = st.columns([1.35, 1.25, 2], vertical_alignment="bottom")
+        source, field, browse = st.columns([1.3, 2, 1.2], vertical_alignment="bottom")
+        previous = state.get("preview_selected_source", _parameter("preview.directory_file", "")[0])
+        if target := state.get("preview_frame_target"):
+            matches = [name for name in files if Path(name).name.casefold() == Path(target[0]).name.casefold()]
+            if matches:
+                state.preview_source_file = matches[0]
+        selected = source.selectbox("来源文件", list(files), key="preview_source_file",
+                                    index=list(files).index(previous) if previous in files else 0)
+        if previous != selected or not state.get("preview_path"):
+            state.preview_path = state.get("preview_locations", {}).get(selected, files[selected])
+        state.preview_selected_source = selected
     else:
-        browse, field = st.columns([1, 2.8], vertical_alignment="bottom")
-    if browse.button("📄 选择质谱文件", width="stretch"):
+        field, browse = st.columns([3, 1.2], vertical_alignment="bottom")
+    if browse.button("重新定位原始文件" if files else "📄 选择质谱文件", width="stretch"):
         _browse(st, "file", "preview_path")
+    path = field.text_input("预览文件", key="preview_path", help=_parameter("preview.file", "")[1])
+    state.last_preview_path = path
     if files:
-        configured, help_text = _parameter("preview.directory_file", "")
-        selected_index = files.index(configured) if configured in files else 0
-        selected = source.selectbox("从当前输入文件选择", files, index=selected_index, help=help_text)
-        if st.session_state.get("preview_selected_source") != selected:
-            st.session_state.preview_path = selected
-            st.session_state.preview_selected_source = selected
-    return field.text_input("预览文件", key="preview_path", help=_parameter("preview.file", "")[1])
+        if not path or not Path(path).exists():
+            st.info("请重新定位原始质谱文件后读取。已保存的预览和质控结果仍可查看。")
+            return ""
+        if Path(path).name.casefold() == Path(selected).name.casefold():
+            state.setdefault("preview_locations", {})[selected] = path
+    return path
 
 
 def _preview_workflow_eic(st, data):
@@ -1258,7 +1369,8 @@ def _preview_workflow_eic(st, data):
     files = data.uns.get("files", {}) if data is not None else {}
     if source_name and files and source_name not in files:
         data = None
-    if data is not None and str(st.session_state.get("input_path", "")).lower().endswith(".h5ad"):
+    if data is not None and (data.uns.get("processing_workflow") or st.session_state.get("h5ad_path")
+                             or str(st.session_state.get("input_path", "")).lower().endswith(".h5ad")):
         graph = None
     saved_frames, saved_eic = {}, {}
     if graph is None and data is not None:
@@ -1287,27 +1399,88 @@ def _preview_workflow_eic(st, data):
     return {**EIC_DEFAULTS, **PRESET_EIC_SETTINGS, **saved_eic}, saved_frames
 
 
+def _preview_tabs(st, labels, key, *, plugins=False):
+    from scMM import plugin_ui
+    from scMM.i18n import tr
+
+    state = st.session_state
+    active = state.setdefault("preview_sections", {})
+    if key not in state or (not plugins and state[key] not in [tr(label) for label in labels]):
+        state[key] = tr(active.get(key, labels[0]))
+    if plugins:
+        tabs = plugin_ui.tabs(st, "preview", labels, key=key, on_change="rerun")
+    else:
+        tabs = st.tabs(labels, key=key, on_change="rerun")
+    for label, tab in zip(labels, tabs):
+        if tab.open:
+            active[key] = label
+    return tabs
+
+
 def page_preview():
-    import plotly.graph_objects as go
-    import streamlit as streamlit
-    from scMM.i18n import localize, tr
+    import streamlit
+    from scMM import plugin_ui
+    from scMM.eic_ui import processed_eic_panel, lockmass_report
+    from scMM.i18n import localize
+
     st = localize(streamlit)
+    data = st.session_state.data
+    tic_tab, spectrum_tab, cell_tab, processed_tab, lockmass_tab = _preview_tabs(
+        st, ["TIC / EIC", "MS1 质谱", "细胞提取预览", "处理后叠加谱 / 特征", "Lockmass 质控"],
+        "preview_view", plugins=True,
+    )
+    if processed_tab.open:
+        with processed_tab:
+            _processed_spectrum(st, data)
+            plugin_ui.sections(st, "preview", "processed")
+        return
+    if lockmass_tab.open:
+        with lockmass_tab:
+            lockmass_report(st, data)
+            plugin_ui.sections(st, "preview", "lockmass")
+        return
+    if not (tic_tab.open or spectrum_tab.open or cell_tab.open):
+        return
 
-    from scMM.analysis import cell_detection_preview, chromatogram_preview, spectrum_preview
-    from scMM.eic_ui import chromatogram_figure, processed_eic_panel, lockmass_report, lockmass_controls, reference_qc_controls
-    from scMM.processing_graph import EIC_DEFAULTS, OVERLAP_DEFAULTS
-    from scMM.workflow_ui import FIELDS, _field, eic_fields, eic_more_settings
-    from scMM.workflows import parse_reference_mz
-
-    st.header("原始信号交互预览")
-    st.caption("查看 TIC、EIC、任意 MS1 扫描的质谱，以及与正式算法一致的细胞提取结果。")
     terminal = _terminal(st)
+    if spectrum_tab.open:
+        with spectrum_tab:
+            _raw_spectrum(st, data, _preview_source(st), terminal)
+            plugin_ui.sections(st, "preview", "spectrum")
+        return
+
+    if data is not None and data.uns.get("eic_preview"):
+        parent = tic_tab if tic_tab.open else cell_tab
+        key = "preview_tic_sections" if tic_tab.open else "preview_events_sections"
+        with parent:
+            saved, query = _preview_tabs(st, ["已处理信号", "读取与预览"], key)
+            if saved.open:
+                with saved:
+                    processed_eic_panel(st, data, chromatogram=tic_tab.open)
+            else:
+                with query:
+                    st.caption("临时重算 · 当前结果保持不变。")
+                    draw = _raw_chromatogram if tic_tab.open else _raw_cells
+                    draw(**_preview_options(st, terminal))
+            plugin_ui.sections(st, "preview", "chromatogram" if tic_tab.open else "cells")
+    else:
+        if data is not None:
+            st.caption("临时重算 · 当前结果保持不变。")
+        options = _preview_options(st, terminal)
+        with tic_tab:
+            _raw_chromatogram(**options)
+            plugin_ui.sections(st, "preview", "chromatogram")
+        with cell_tab:
+            _raw_cells(**options)
+            plugin_ui.sections(st, "preview", "cells")
+
+
+def _preview_options(st, terminal):
     path = _preview_source(st)
     _acquisition_defaults(st, [path] if path else [], "cell_preview", {
         "mz_min": "preview.processing_mz_min", "mz_max": "preview.processing_mz_max",
         "resolution": "preview.resolution"})
     c1, c2 = st.columns(2)
-    msconvert = ""
     exclude_default, _ = _parameter("data.exclude_ms2", True)
     data = st.session_state.data
     workflow_eic, workflow_frames = _preview_workflow_eic(st, data)
@@ -1318,345 +1491,366 @@ def page_preview():
         exclude_default = 2 not in processing.get("ms_levels", [processing.get("ms_level")])
     exclude_ms2 = c1.checkbox("排除 MS2 帧", value=st.session_state.get("data_exclude_ms2", bool(exclude_default)),
                               key="preview_exclude_ms2", help="适用于 TIC、EIC 和细胞提取预览。")
+    return dict(st=st, terminal=terminal, path=path, workflow_eic=workflow_eic, workflow_frames=workflow_frames,
+                exclude_ms2=exclude_ms2, ppm=ppm)
 
-    from scMM import plugin_ui
-    tic_tab, spectrum_tab, cell_tab, processed_tab, lockmass_tab = plugin_ui.tabs(
-        st, "preview", ["TIC / EIC", "MS1 质谱", "细胞提取预览", "处理后叠加谱 / 特征", "Lockmass 质控"],
-        key="preview_view", on_change="rerun",
-    )
-    with tic_tab:
-        query, saved_preview = st.tabs(["读取与预览", "已处理信号"], key="preview_tic_sections")
-        with saved_preview:
-            processed_eic_panel(st, st.session_state.data, chromatogram=True)
-        with query:
-            preview_ref_default, preview_ref_help = _parameter("preview.eic_mz", st.session_state.get("extraction_reference", "734.5929"))
-            tic_references = st.text_input(
-                "EIC m/z（逗号分隔）",
-                value=str(preview_ref_default),
-                key="preview_references",
-                help=preview_ref_help,
-            )
-            eic_settings = {name: workflow_eic[name] for name in EIC_DEFAULTS}
-            eic_settings.update(prominence_ratio=workflow_eic.get("prominence_ratio"),
-                                peak_distance=workflow_eic.get("peak_distance", 3))
-            eic_resolution = float(workflow_frames.get("resolution", st.session_state.cell_preview_resolution))
-            eic_bounds = ((float(workflow_frames["mz_min"]), float(workflow_frames["mz_max"]))
-                          if "mz_min" in workflow_frames and "mz_max" in workflow_frames else None)
-            centroid_profile = workflow_frames.get("centroid_profile")
-            eic_lockmass = workflow_frames.get("lockmass")
-            custom = st.checkbox("自定义 EIC 计算方法", key="preview_custom_eic",
-                                 help="默认沿用数据导入流程的特征 EIC 提取设置。")
-            if custom:
-                fields = eic_fields(st, eic_settings, "preview_eic", _parameter)
-                for name in fields:
-                    if name != "ppm_tol":
-                        eic_settings[name] = _field(st, name, eic_settings[name], f"preview_eic_{name}", _parameter)
-                eic_resolution = st.number_input("分辨率 @ m/z 200", 100., 2_000_000., eic_resolution,
-                                                 key="preview_eic_resolution")
-                eic_more_settings(st, eic_settings, "preview_eic", _parameter)
-            else:
-                method = tr(FIELDS["extraction_method"][3][eic_settings["extraction_method"]])
-                if eic_settings["extraction_method"] == "centroid":
-                    method = tr(FIELDS["centroid_match"][3][eic_settings["centroid_match"]])
-                    if eic_settings["reuse_file_centroids"]:
-                        method += " · " + tr("复用原始 Profile 帧附带的质心峰表")
-                if eic_settings["overlap_deconvolution"]:
-                    method += " · " + tr("重叠峰联合定量")
-                st.caption(method)
-            request = (path, exclude_ms2, tic_references, ppm, eic_resolution, eic_bounds,
-                       repr(centroid_profile), repr(eic_lockmass), tuple(eic_settings.items()))
-            if st.button("读取 TIC / EIC", type="primary", disabled=not path):
-                result = _execute(
-                    st,
-                    terminal,
-                    "读取 TIC/EIC",
-                    lambda progress: chromatogram_preview(
-                        path,
-                        parse_reference_mz(tic_references) if tic_references.strip() else (),
-                        backend="native",
-                        ppm=ppm,
-                        exclude_ms2=exclude_ms2,
-                        msconvert_path=msconvert or None,
-                        progress_callback=progress,
-                        eic_settings=eic_settings,
-                        resolution=eic_resolution,
-                        mz_range=eic_bounds,
-                        centroid_profile=centroid_profile,
-                        lockmass=eic_lockmass,
-                    ),
-                    on_success=lambda result, signature=request: st.session_state.update(preview_chrom=(signature, result[0])),
-                )
-                if result is not None:
-                    st.rerun()
-            saved = st.session_state.preview_chrom
-            if isinstance(saved, tuple) and saved[0] == request and not saved[1].empty:
-                frame = saved[1]
-                marked = np.zeros(len(frame), dtype=bool)
-                confirmed = None
-                data = st.session_state.data
-                if data is not None and {"source_file", "frame_id"} <= set(data.obs.columns):
-                    source_name = Path(path).name
-                    source_stem = Path(path).stem
-                    source_mask = data.obs["source_file"].astype(str).map(
-                        lambda value: (
-                            value.casefold() == source_name.casefold()
-                            or Path(value).stem.casefold() == source_stem.casefold()
-                        )
-                    )
-                    cell_frames = set(
-                        data.obs.loc[source_mask, "frame_id"].dropna().astype(int)
-                    )
-                    marked = frame["frame_id"].isin(cell_frames).to_numpy()
-                    if "reference_status" in data.obs:
-                        accepted = data.obs.loc[source_mask & data.obs["reference_status"].eq("confirmed"), "frame_id"]
-                        confirmed = frame["frame_id"].isin(accepted).to_numpy()
-                    st.caption(
-                        f"已从当前结果标记 {int(marked.sum())} 个细胞帧"
-                        f"（源文件：{source_name}）。"
-                    )
-                x_index, x_help = _choice("preview.x_axis", ["rt", "scan"])
-                x_axis = st.radio("横轴", ["rt", "scan"], index=x_index, horizontal=True, help=x_help)
-                trace_default, trace_help = _parameter("preview.traces", [])
-                trace_options = [
-                    column for column in frame
-                    if column not in {"rt", "scan", "frame_id"}
-                ]
-                trace_default = [item for item in trace_default if item in trace_options] or trace_options
-                traces = st.multiselect(
-                    "显示曲线", trace_options, default=trace_default, help=trace_help
-                )
-                x_label = "采集时间（s）" if x_axis == "rt" else ("MS1 扫描序号" if exclude_ms2 else "扫描序号")
-                for trace in traces:
-                    title = "TIC" if trace == "tic" else f"EIC · m/z {trace.removeprefix('eic_')}"
-                    figure = chromatogram_figure(frame[x_axis], frame[trace], frame.frame_id, marked,
-                                                 title=title, x_label=x_label, confirmed=confirmed)
-                    _plotly_with_export(st, figure, f"preview_chromatogram_{trace}")
-            plugin_ui.sections(st, "preview", "chromatogram")
 
-    with spectrum_tab:
-        cell_id, frame_id = None, None
-        scan = 0
-        spectrum_path = path
-        if data is not None and data.n_obs and {"source_file", "frame_id"} <= set(data.obs):
-            by_cell = st.radio("质谱定位方式", ["按 MS1 扫描序号", "按细胞 ID"], horizontal=True,
-                               key="preview_spectrum_mode") == "按细胞 ID"
-        else:
-            by_cell = False
-        if by_cell:
-            cell_id = st.selectbox("细胞 ID", data.obs_names, key="preview_spectrum_cell",
-                                   help="可输入细胞 ID 搜索。谱图取自该细胞记录的原始帧。")
-            cell = data.obs.loc[cell_id]
-            spectrum_path = ""
-            if isinstance(cell, pd.DataFrame):
-                st.warning("此细胞 ID 在当前结果中重复，无法定位唯一的原始帧。")
-            else:
-                original_frame = pd.to_numeric(cell["frame_id"], errors="coerce")
-                if pd.isna(cell["source_file"]) or not np.isfinite(original_frame) or original_frame % 1 or original_frame < 0:
-                    st.warning("该细胞缺少源文件或有效的原始帧序号。")
-                else:
-                    source = str(cell["source_file"])
-                    frame_id = int(original_frame)
-                    saved_path = data.uns.get("files", {}).get(source, {}).get("path", "")
-                    if saved_path and Path(saved_path).is_file():
-                        spectrum_path = str(saved_path)
-                    elif path and Path(path).name.casefold() == Path(source).name.casefold() and Path(path).is_file():
-                        spectrum_path = path
-                    else:
-                        st.warning(tr("找不到源文件 {0}。如果文件已移动，请在上方选择该文件。").format(source))
-                    st.caption(tr("{0} · 帧 {1}").format(source, frame_id))
-        else:
-            value, help_text = _parameter("preview.scan", 0)
-            scan = st.number_input("MS1 scan 序号", 0, 10_000_000, int(value), help=help_text)
+def _raw_chromatogram(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, ppm):
+    from scMM.analysis import chromatogram_preview
+    from scMM.eic_ui import chromatogram_figure, frame_chart
+    from scMM.i18n import tr
+    from scMM.processing_graph import EIC_DEFAULTS
+    from scMM.workflow_ui import FIELDS, _field, eic_fields, eic_more_settings, reference_input
+    from scMM.workflows import parse_reference_mz
 
-        _acquisition_defaults(st, [spectrum_path] if spectrum_path else [], "spectrum",
-                              {"mz_min": "preview.mz_min", "mz_max": "preview.mz_max"})
-        a, b = st.columns(2)
-        _, help_text = _parameter("preview.mz_min", 100.0); mz_min = a.number_input("m/z 下限", 0.0, 100000.0, key="spectrum_mz_min", help=help_text)
-        _, help_text = _parameter("preview.mz_max", 1000.0); mz_max = b.number_input("m/z 上限", 0.0, 100000.0, key="spectrum_mz_max", help=help_text)
-        value, help_text = _parameter("preview.max_points", 10000); max_points = st.number_input("最大绘图点数（按 m/z 顺序采样）", 100, 100000, int(value), help=help_text)
-        value, help_text = _parameter("preview.line_color", "#1f77b4"); line_color = st.color_picker("谱线颜色", str(value), help=help_text)
-        request = (spectrum_path, scan, frame_id, cell_id)
-        if st.button("读取质谱", disabled=not spectrum_path):
-            result = _execute(
-                st,
-                terminal,
-                "读取 MS1 质谱",
-                lambda progress: (
-                    progress(0.2, "Loading raw-MS file"),
-                    spectrum_preview(spectrum_path, scan, frame_id=frame_id, msconvert_path=msconvert or None),
-                )[1],
-                on_success=lambda result: st.session_state.update(preview_spectrum=(request, result)),
-            )
-            if result is not None:
-                st.rerun()
-        saved = st.session_state.preview_spectrum
-        if saved is not None and saved[0] == request:
-            frame, rt, count, metadata = saved[1]
-            subset = frame[frame["mz"].between(mz_min, mz_max)]
-            if len(subset) > max_points:
-                selected = np.linspace(0, len(subset) - 1, max_points, dtype=int)
-                subset = subset.iloc[np.unique(selected)]
-            figure = go.Figure(
-                go.Scattergl(
-                    x=subset["mz"],
-                    y=subset["intensity"],
-                    mode="lines",
-                    line=dict(width=1, color=line_color),
-                    hovertemplate="m/z=%{x:.6f}<br>Intensity=%{y:.6g}<extra></extra>",
-                )
-            )
-            title = (f"Cell {cell_id} · {metadata['source_file']} · Frame {frame_id} · RT={rt:g} s"
-                     if by_cell else f"MS1 scan {metadata['ms1_scan_index']}/{count - 1} · RT={rt:g} s")
-            figure.update_layout(title=title, xaxis_title="m/z", yaxis_title="Intensity", height=600)
-            _plotly_with_export(st, figure, "preview_ms1_spectrum")
-        plugin_ui.sections(st, "preview", "spectrum")
-    with cell_tab:
-        query, saved_preview = st.tabs(["读取与预览", "已处理信号"], key="preview_events_sections")
-        with saved_preview:
-            processed_eic_panel(st, st.session_state.data)
-        with query:
-            value, help_text = _parameter("preview.cell_reference", st.session_state.get("extraction_reference", "734.5929")); references = st.text_input("Reference m/z", value=str(value), key="cell_preview_refs", help=help_text)
-            a, b, c = st.columns(3)
-            index, help_text = _choice("preview.reference_mode", ["union", "intersection"]); ref_mode = a.selectbox("Reference 组合", ["union", "intersection"], index=index, key="cell_preview_mode", help=help_text)
-            value, help_text = _parameter("preview.cell_threshold", 5.0); threshold = b.number_input("Reference/基线阈值", 0.0, 10000.0, float(value), key="cell_preview_threshold", help=help_text)
-            value, help_text = _parameter("preview.feature_snr", 3.0); feature_snr = c.number_input("Feature SNR", 0.0, 1000.0, float(value), key="cell_preview_snr", help=help_text)
-            reference_snr, reference_floor = reference_qc_controls(st, "preview", "cell_preview")
-            value, help_text = _parameter("preview.baseline_window", 51); baseline = a.number_input("基线窗口", 3, 10001, int(value), step=2, key="cell_preview_baseline", help=help_text)
-            value, help_text = _parameter("preview.noise_window", 51); noise = b.number_input("噪声窗口", 3, 10001, int(value), step=2, key="cell_preview_noise", help=help_text)
-            _, help_text = _parameter("preview.resolution", 35000.0); resolution = c.number_input("分辨率", 100.0, 2_000_000.0, key="cell_preview_resolution", help=help_text)
-            d, e = st.columns(2)
-            _, help_text = _parameter("preview.processing_mz_min", 100.0); cell_mz_min = d.number_input("预览处理 m/z 下限", 0.000001, 100000.0, key="cell_preview_mz_min", help=help_text)
-            _, help_text = _parameter("preview.processing_mz_max", 1000.0); cell_mz_max = e.number_input("预览处理 m/z 上限", 0.000001, 100000.0, key="cell_preview_mz_max", help=help_text)
-            preview_lockmass = lockmass_controls(st, "preview_lockmass")
-            cell_overlap = {name: workflow_eic[name] for name in OVERLAP_DEFAULTS}
-            eic_more_settings(st, cell_overlap, "cell_preview", _parameter)
-            cell_request = (path, exclude_ms2, tuple(cell_overlap.items()))
-            if st.button("运行细胞提取预览", type="primary"):
-                result = _execute(
-                    st,
-                    terminal,
-                    "细胞提取预览",
-                    lambda progress: cell_detection_preview(
-                        path,
-                        parse_reference_mz(references),
-                        backend="native",
-                        reference_mode=ref_mode,
-                        msconvert_path=msconvert or None,
-                        progress_callback=progress,
-                        ppm_tol=ppm,
-                        mz_range=(cell_mz_min, cell_mz_max),
-                        resolution=resolution,
-                        centroid_profile=workflow_frames.get("centroid_profile"),
-                        cell_signal_threshold=threshold,
-                        feature_snr_threshold=feature_snr,
-                        reference_snr_threshold=reference_snr,
-                        reference_noise_floor=reference_floor,
-                        exclude_ms2=exclude_ms2,
-                        baseline_window=baseline,
-                        noise_window=noise,
-                        lockmass=preview_lockmass,
-                        **cell_overlap,
-                    ),
-                    on_success=lambda result: st.session_state.update(preview_cells=(cell_request, result[0])),
-                )
-                if result is not None:
-                    st.rerun()
-            saved = st.session_state.preview_cells
-            if isinstance(saved, tuple) and saved[0] == cell_request:
-                frame = saved[1]
-                signals = [column for column in frame if column.startswith("m/z ")]
-                for signal in signals:
-                    figure = chromatogram_figure(frame.x, frame[signal], frame.index, frame.cell_apex,
-                                                 title=f"EIC · {signal}", x_label="RT / frame",
-                                                 confirmed=frame.get("confirmed_apex"))
-                    _plotly_with_export(st, figure, f"preview_cell_extraction_{signal}")
-            plugin_ui.sections(st, "preview", "cells")
-
-    with processed_tab:
+    preview_ref_default, preview_ref_help = _parameter("preview.eic_mz", st.session_state.get("extraction_reference", "734.5929"))
+    tic_references = reference_input(st, "preview_references", preview_ref_default,
+                                     label="EIC m/z（逗号分隔）", help_text=preview_ref_help)
+    eic_settings = {name: workflow_eic[name] for name in EIC_DEFAULTS}
+    eic_settings.update(prominence_ratio=workflow_eic.get("prominence_ratio"),
+                        peak_distance=workflow_eic.get("peak_distance", 3))
+    eic_resolution = float(workflow_frames.get("resolution", st.session_state.cell_preview_resolution))
+    eic_bounds = ((float(workflow_frames["mz_min"]), float(workflow_frames["mz_max"]))
+                  if "mz_min" in workflow_frames and "mz_max" in workflow_frames else None)
+    centroid_profile = workflow_frames.get("centroid_profile")
+    eic_lockmass = workflow_frames.get("lockmass")
+    custom = st.checkbox("自定义 EIC 计算方法", key="preview_custom_eic",
+                         help="默认沿用数据导入流程的特征 EIC 提取设置。")
+    if custom:
+        fields = eic_fields(st, eic_settings, "preview_eic", _parameter)
+        for name in fields:
+            if name != "ppm_tol":
+                eic_settings[name] = _field(st, name, eic_settings[name], f"preview_eic_{name}", _parameter)
+        eic_resolution = st.number_input("分辨率 @ m/z 200", 100., 2_000_000., eic_resolution,
+                                         key="preview_eic_resolution")
+        eic_more_settings(st, eic_settings, "preview_eic", _parameter)
+    else:
+        method = tr(FIELDS["extraction_method"][3][eic_settings["extraction_method"]])
+        if eic_settings["extraction_method"] == "centroid":
+            method = tr(FIELDS["centroid_match"][3][eic_settings["centroid_match"]])
+            if eic_settings["reuse_file_centroids"]:
+                method += " · " + tr("复用原始 Profile 帧附带的质心峰表")
+        if eic_settings["overlap_deconvolution"]:
+            method += " · " + tr("重叠峰联合定量")
+        st.caption(method)
+    request = (path, exclude_ms2, tic_references, ppm, eic_resolution, eic_bounds,
+               repr(centroid_profile), repr(eic_lockmass), tuple(eic_settings.items()))
+    if st.button("读取 TIC / EIC", type="primary", disabled=not path):
+        result = _execute(
+            st,
+            terminal,
+            "读取 TIC/EIC",
+            lambda progress: chromatogram_preview(
+                path,
+                parse_reference_mz(tic_references) if tic_references.strip() else (),
+                backend="native",
+                ppm=ppm,
+                exclude_ms2=exclude_ms2,
+                msconvert_path=None,
+                progress_callback=progress,
+                eic_settings=eic_settings,
+                resolution=eic_resolution,
+                mz_range=eic_bounds,
+                centroid_profile=centroid_profile,
+                lockmass=eic_lockmass,
+            ),
+            on_success=lambda result, signature=request: st.session_state.update(preview_chrom=(signature, result[0])),
+        )
+        if result is not None:
+            st.rerun()
+    saved = st.session_state.preview_chrom
+    if isinstance(saved, tuple) and saved[0] == request and not saved[1].empty:
+        frame = saved[1]
+        start, stop = frame.rt.min() / 60, frame.rt.max() / 60
+        if np.isfinite([start, stop]).all() and stop > start:
+            low, high = st.slider("预览时间范围（分钟）", float(start), float(stop), (float(start), float(stop)),
+                                  key=f"preview_time_{path}_{start}_{stop}", step=max((stop-start) / 10000, 1e-6),
+                                  format="%.4f")
+            frame = frame[(frame.rt / 60).between(low, high)]
+            if frame.empty:
+                st.info("当前时间范围内没有质谱帧。")
+                return
+        marked = np.zeros(len(frame), dtype=bool)
+        confirmed = None
         data = st.session_state.data
-        spectra = {} if data is None else data.uns.get("summed_spectra", {})
-        if not spectra:
-            st.info("当前数据不含叠加谱。请先使用新版程序完成峰提取；旧 H5AD 不会自动补充原始叠加谱。")
-        else:
-            names = list(spectra)
-            configured, help_text = _parameter("preview.processed_spectrum", "")
-            selected_name = st.selectbox(
-                "叠加谱来源",
-                names,
-                index=names.index(configured) if configured in names else 0,
-                help=help_text,
-            )
-            payload = spectra[selected_name]
-            _mass_axis_downloads(st, selected_name, payload, key="preview")
-            summed_mz = np.asarray(payload["mz"], dtype=float)
-            summed_intensity = np.asarray(payload["intensity"], dtype=float)
-            value, help_text = _bounded_default(
-                "preview.summed_max_points", 30000, 1000, 200000
-            )
-            max_points = st.number_input(
-                "叠加谱最大绘图点数", 1000, 200000, int(value), help=help_text
-            )
-            if len(summed_mz) > max_points:
-                selected_indices = np.unique(
-                    np.linspace(0, len(summed_mz) - 1, max_points, dtype=int)
+        if data is not None and {"source_file", "frame_id"} <= set(data.obs.columns):
+            source_name = Path(path).name
+            source_stem = Path(path).stem
+            source_mask = data.obs["source_file"].astype(str).map(
+                lambda value: (
+                    value.casefold() == source_name.casefold()
+                    or Path(value).stem.casefold() == source_stem.casefold()
                 )
-                plot_mz = summed_mz[selected_indices]
-                plot_intensity = summed_intensity[selected_indices]
+            )
+            cell_frames = set(
+                data.obs.loc[source_mask, "frame_id"].dropna().astype(int)
+            )
+            marked = frame["frame_id"].isin(cell_frames).to_numpy()
+            if "reference_status" in data.obs:
+                accepted = data.obs.loc[source_mask & data.obs["reference_status"].eq("confirmed"), "frame_id"]
+                confirmed = frame["frame_id"].isin(accepted).to_numpy()
+            st.caption(
+                f"已从当前结果标记 {int(marked.sum())} 个细胞帧"
+                f"（源文件：{source_name}）。"
+            )
+        x_index, x_help = _choice("preview.x_axis", ["rt", "scan"])
+        x_axis = st.radio("横轴", ["rt", "scan"], index=x_index, horizontal=True, help=x_help)
+        trace_default, trace_help = _parameter("preview.traces", [])
+        trace_options = [
+            column for column in frame
+            if column not in {"rt", "scan", "frame_id"}
+        ]
+        trace_default = [item for item in trace_default if item in trace_options] or trace_options
+        traces = st.multiselect(
+            "显示曲线", trace_options, default=trace_default, help=trace_help
+        )
+        x_label = "采集时间（s）" if x_axis == "rt" else ("MS1 扫描序号" if exclude_ms2 else "扫描序号")
+        for trace in traces:
+            title = "TIC" if trace == "tic" else f"EIC · m/z {trace.removeprefix('eic_')}"
+            figure = chromatogram_figure(frame[x_axis], frame[trace], frame.frame_id, marked,
+                                         title=title, x_label=x_label, confirmed=confirmed)
+            frame_chart(st, figure, f"preview_chromatogram_{trace}", path)
+
+
+def _raw_spectrum(st, data, path, terminal):
+    from scMM.analysis import spectrum_preview
+    from scMM.i18n import tr
+
+    cell_id, frame_id = None, None
+    scan = 0
+    spectrum_path = path
+    modes = ["按 MS1 扫描序号", "按原始帧号"]
+    if data is not None and data.n_obs and {"source_file", "frame_id"} <= set(data.obs):
+        modes.append("按细胞 ID")
+    target = st.session_state.pop("preview_frame_target", None)
+    if target is not None:
+        st.session_state.preview_spectrum_mode = "按原始帧号"
+        st.session_state.preview_frame_id = target[1]
+    mode = st.radio("质谱定位方式", modes, horizontal=True, key="preview_spectrum_mode")
+    by_cell = mode == "按细胞 ID"
+    if by_cell:
+        cell_id = st.selectbox("细胞 ID", data.obs_names, key="preview_spectrum_cell",
+                               help="可输入细胞 ID 搜索。谱图取自该细胞记录的原始帧。")
+        cell = data.obs.loc[cell_id]
+        spectrum_path = ""
+        if isinstance(cell, pd.DataFrame):
+            st.warning("此细胞 ID 在当前结果中重复，无法定位唯一的原始帧。")
+        else:
+            original_frame = pd.to_numeric(cell["frame_id"], errors="coerce")
+            if pd.isna(cell["source_file"]) or not np.isfinite(original_frame) or original_frame % 1 or original_frame < 0:
+                st.warning("该细胞缺少源文件或有效的原始帧序号。")
             else:
-                plot_mz, plot_intensity = summed_mz, summed_intensity
-            figure = go.Figure()
-            figure.add_scatter(
-                x=plot_mz,
-                y=plot_intensity,
-                mode="lines",
-                line=dict(width=1, color="#4c78a8"),
-                name="summed MS1 spectrum",
-            )
-            a, b = st.columns(2)
-            value, help_text = _parameter("preview.show_candidates", False)
-            show_candidates = a.checkbox("标记候选峰", bool(value), help=help_text)
-            value, help_text = _parameter("preview.show_retained", True)
-            show_retained = b.checkbox("标记最终保留特征", bool(value), help=help_text)
-            marker_sets = []
-            if show_candidates:
-                marker_sets.append(("candidate peaks", payload.get("candidate_mz", []), "#f2a900", "circle-open"))
-            if show_retained:
-                marker_sets.append(("retained features", payload.get("retained_feature_mz", data.var.get("mz", ())), "#d62728", "x"))
-            from scMM.plot.diagnostics import spectrum_curve
-            all_marker_mz = np.concatenate([np.asarray(values, dtype=float) for _, values, _, _ in marker_sets]) if marker_sets else np.array([])
-            plot_mz, plot_intensity = spectrum_curve(summed_mz, summed_intensity, max_points, all_marker_mz)
-            figure.data[0].x = plot_mz
-            figure.data[0].y = plot_intensity
-            for label, marker_mz, color, symbol in marker_sets:
-                marker_mz = np.asarray(marker_mz, dtype=float)
-                marker_mz = marker_mz[(marker_mz >= plot_mz[0]) & (marker_mz <= plot_mz[-1])]
-                if marker_mz.size:
-                    figure.add_scatter(
-                        x=marker_mz,
-                        y=np.interp(marker_mz, plot_mz, plot_intensity),
-                        mode="markers",
-                        marker=dict(size=8, color=color, symbol=symbol),
-                        name=label,
-                        hovertemplate="m/z=%{x:.6f}<br>intensity=%{y:.6g}<extra></extra>",
-                    )
-            figure.update_layout(
-                height=650,
-                title=f"处理后叠加 MS1 谱：{selected_name}",
-                xaxis_title="m/z",
-                yaxis_title="Summed intensity",
-            )
-            _plotly_with_export(st, figure, "processed_summed_spectrum")
-            st.subheader(f"最终特征表（{data.n_vars} 个）")
-            feature_table = data.var.copy()
+                source = str(cell["source_file"])
+                frame_id = int(original_frame)
+                saved_path = st.session_state.get("preview_locations", {}).get(source)
+                saved_path = saved_path or data.uns.get("files", {}).get(source, {}).get("path", "")
+                if saved_path and Path(saved_path).is_file():
+                    spectrum_path = str(saved_path)
+                elif path and Path(path).name.casefold() == Path(source).name.casefold() and Path(path).is_file():
+                    spectrum_path = path
+                else:
+                    st.warning(tr("找不到源文件 {0}。如果文件已移动，请在上方选择该文件。").format(source))
+                st.caption(tr("{0} · 帧 {1}").format(source, frame_id))
+    elif mode == "按原始帧号":
+        frame_id = st.number_input("原始帧号（从 0 开始）", min_value=0, step=1, key="preview_frame_id")
+    else:
+        value, help_text = _parameter("preview.scan", 0)
+        scan = st.number_input("MS1 scan 序号", 0, 10_000_000, int(value), help=help_text)
+
+    _acquisition_defaults(st, [spectrum_path] if spectrum_path else [], "spectrum",
+                          {"mz_min": "preview.mz_min", "mz_max": "preview.mz_max"})
+    a, b = st.columns(2)
+    _, help_text = _parameter("preview.mz_min", 100.0); mz_min = a.number_input("m/z 下限", 0.0, 100000.0, key="spectrum_mz_min", help=help_text)
+    _, help_text = _parameter("preview.mz_max", 1000.0); mz_max = b.number_input("m/z 上限", 0.0, 100000.0, key="spectrum_mz_max", help=help_text)
+    value, help_text = _parameter("preview.max_points", 10000)
+    max_points = st.number_input("最大绘图点数（保留峰顶）", 100, 100000, int(value), help=help_text)
+    value, help_text = _parameter("preview.line_color", "#1f77b4"); line_color = st.color_picker("谱线颜色", str(value), help=help_text)
+    request = (spectrum_path, scan, frame_id, cell_id)
+    if st.button("读取质谱", disabled=not spectrum_path) or (target is not None and spectrum_path
+            and Path(spectrum_path).name.casefold() == Path(target[0]).name.casefold()):
+        result = _execute(
+            st,
+            terminal,
+            "读取 MS1 质谱",
+            lambda progress: (
+                progress(0.2, "Loading raw-MS file"),
+                spectrum_preview(spectrum_path, scan, frame_id=frame_id, msconvert_path=None),
+            )[1],
+            on_success=lambda result: st.session_state.update(preview_spectrum=(request, result)),
+        )
+        if result is not None:
+            st.rerun()
+    saved = st.session_state.preview_spectrum
+    if saved is not None and saved[0] == request:
+        frame, rt, count, metadata = saved[1]
+        subset = frame[frame["mz"].between(mz_min, mz_max)]
+        if subset.empty:
+            st.info("当前 m/z 范围内没有质谱数据。")
+        else:
+            from scMM.cell_view import raw_spectrum_panel
+
+            if frame_id is None:
+                title = f"MS1 scan {metadata['ms1_scan_index']}/{count - 1} · RT={rt:g} s"
+            else:
+                prefix = f"Cell {cell_id} · " if by_cell else ""
+                title = f"{prefix}{metadata['source_file']} · Frame {frame_id} · RT={rt:g} s"
+            resolution = st.session_state.spectrum_acquisition.get("resolution") or 35000.
+            raw_spectrum_panel(st, subset, title, metadata.get("centroided", False), resolution,
+                               max_points, line_color, data if by_cell else None)
+
+
+def _raw_cells(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, ppm):
+    from scMM.analysis import cell_detection_preview
+    from scMM.eic_ui import chromatogram_figure, frame_chart, lockmass_controls, reference_qc_controls
+    from scMM.processing_graph import OVERLAP_DEFAULTS
+    from scMM.workflow_ui import eic_more_settings, _reference_height_controls, _reference_height_report, reference_input
+    from scMM.workflows import parse_reference_mz
+
+    value, help_text = _parameter("preview.cell_reference", st.session_state.get("extraction_reference", "734.5929"))
+    references = reference_input(st, "cell_preview_refs", value, help_text=help_text)
+    a, b, c = st.columns(3)
+    index, help_text = _choice("preview.reference_mode", ["union", "intersection"]); ref_mode = a.selectbox("Reference 组合", ["union", "intersection"], index=index, key="cell_preview_mode", help=help_text)
+    value, help_text = _parameter("preview.cell_threshold", 5.0); threshold = b.number_input("Reference/基线阈值", 0.0, 10000.0, float(value), key="cell_preview_threshold", help=help_text)
+    value, help_text = _parameter("preview.feature_snr", 3.0); feature_snr = c.number_input("Feature SNR", 0.0, 1000.0, float(value), key="cell_preview_snr", help=help_text)
+    reference_snr, reference_floor = reference_qc_controls(st, "preview", "cell_preview")
+    value, help_text = _parameter("preview.baseline_window", 51); baseline = a.number_input("基线窗口", 3, 10001, int(value), step=2, key="cell_preview_baseline", help=help_text)
+    value, help_text = _parameter("preview.noise_window", 51); noise = b.number_input("噪声窗口", 3, 10001, int(value), step=2, key="cell_preview_noise", help=help_text)
+    _, help_text = _parameter("preview.resolution", 35000.0); resolution = c.number_input("分辨率", 100.0, 2_000_000.0, key="cell_preview_resolution", help=help_text)
+    d, e = st.columns(2)
+    _, help_text = _parameter("preview.processing_mz_min", 100.0); cell_mz_min = d.number_input("预览处理 m/z 下限", 0.000001, 100000.0, key="cell_preview_mz_min", help=help_text)
+    _, help_text = _parameter("preview.processing_mz_max", 1000.0); cell_mz_max = e.number_input("预览处理 m/z 上限", 0.000001, 100000.0, key="cell_preview_mz_max", help=help_text)
+    value, help_text = _parameter("data.trim_half_height", True)
+    trim_half_height = st.checkbox("按半峰高截取细胞帧", value=bool(value), key="cell_preview_half_height", help=help_text)
+    reference_height = _reference_height_controls(st, None, "cell_preview", _parameter)
+    preview_lockmass = lockmass_controls(st, "preview_lockmass")
+    cell_overlap = {name: workflow_eic[name] for name in OVERLAP_DEFAULTS}
+    eic_more_settings(st, cell_overlap, "cell_preview", _parameter)
+    preview_options = dict(
+        reference_mode=ref_mode, msconvert_path=None, ppm_tol=ppm,
+        mz_range=(cell_mz_min, cell_mz_max), resolution=resolution,
+        centroid_profile=workflow_frames.get("centroid_profile"),
+        cell_signal_threshold=threshold, trim_half_height=trim_half_height,
+        reference_height=reference_height, feature_snr_threshold=feature_snr,
+        reference_snr_threshold=reference_snr, reference_noise_floor=reference_floor,
+        exclude_ms2=exclude_ms2, baseline_window=baseline, noise_window=noise,
+        lockmass=preview_lockmass, **cell_overlap,
+    )
+    cell_request = (path, references, preview_options)
+    if st.button("运行细胞提取预览", type="primary"):
+        result = _execute(
+            st,
+            terminal,
+            "细胞提取预览",
+            lambda progress: cell_detection_preview(
+                path, parse_reference_mz(references), backend="native",
+                progress_callback=progress, **preview_options,
+            ),
+            on_success=lambda result: st.session_state.update(preview_cells=(
+                cell_request, result[0],
+                result[1].uns["processing"].get("reference_height_qc") if reference_height else None,
+            )),
+        )
+        if result is not None:
+            st.rerun()
+    saved = st.session_state.preview_cells
+    if isinstance(saved, tuple) and saved[0] == cell_request:
+        if saved[2]:
+            _reference_height_report(st, saved[2])
+        frame = saved[1]
+        signals = [column for column in frame if column.startswith("m/z ")]
+        for signal in signals:
+            figure = chromatogram_figure(frame.x, frame[signal], frame.index, frame.cell_apex,
+                                         title=f"EIC · {signal}", x_label="RT / frame",
+                                         confirmed=frame.get("confirmed_apex"))
+            frame_chart(st, figure, f"preview_cell_extraction_{signal}", path)
+
+
+def _processed_spectrum(st, data):
+    import plotly.graph_objects as go
+    from scMM.trial_ui import _saved_assessment
+
+    spectra = {} if data is None else data.uns.get("summed_spectra", {})
+    if not spectra:
+        st.info("当前结果没有保存叠加谱。")
+    else:
+        names = list(spectra)
+        configured, help_text = _parameter("preview.processed_spectrum", "")
+        selected_name = st.selectbox(
+            "叠加谱来源",
+            names,
+            index=names.index(configured) if configured in names else 0,
+            help=help_text,
+        )
+        payload = spectra[selected_name]
+        _mass_axis_downloads(st, selected_name, payload, key="preview")
+        summed_mz = np.asarray(payload["mz"], dtype=float)
+        summed_intensity = np.asarray(payload["intensity"], dtype=float)
+        value, help_text = _bounded_default(
+            "preview.summed_max_points", 30000, 1000, 200000
+        )
+        max_points = st.number_input(
+            "叠加谱最大绘图点数", 1000, 200000, int(value), help=help_text
+        )
+        from scMM.annotation_labels import peak_annotations
+        from scMM.cell_view import peak_selector
+        from scMM.plot.cell_spectrum import label_spectrum, peak_masses
+        from scMM.plot.diagnostics import spectrum_curve
+
+        a, b = st.columns(2)
+        value, help_text = _parameter("preview.show_candidates", False)
+        show_candidates = a.checkbox("标记候选峰", bool(value), help=help_text)
+        value, help_text = _parameter("preview.show_retained", True)
+        show_retained = b.checkbox("标记最终保留特征", bool(value), help=help_text)
+        marker_sets = []
+        if show_candidates:
+            marker_sets.append(("candidate peaks", payload.get("candidate_mz", []), "#f2a900", "circle-open"))
+        if show_retained:
+            marker_sets.append(("retained features", payload.get("retained_feature_mz", data.var.get("mz", ())), "#d62728", "x"))
+        all_marker_mz = np.concatenate([np.asarray(values, dtype=float) for _, values, _, _ in marker_sets]) if marker_sets else np.array([])
+        peaks = np.asarray(payload.get("candidate_mz", []), float)
+        peaks = peaks[(peaks >= summed_mz[0]) & (peaks <= summed_mz[-1])]
+        plot_mz, plot_intensity = spectrum_curve(summed_mz, summed_intensity, max_points,
+                                                 np.union1d(all_marker_mz, peaks))
+        if not len(peaks):
+            peaks = peak_masses(plot_mz, plot_intensity)
+        labels = peak_annotations(data, peaks)
+        selected = peak_selector(st, peaks, np.interp(peaks, plot_mz, plot_intensity), labels,
+                                 f"processed_spectrum_peak_{id(data)}_{selected_name}")
+        figure = go.Figure(go.Scattergl(
+            x=plot_mz, y=plot_intensity, mode="lines", line=dict(width=1.1, color="#14181D"),
+            name="summed MS1 spectrum", hovertemplate="m/z %{x:.6f}<br>%{y:.6g}<extra></extra>"))
+        if selected >= 0:
+            figure.update_xaxes(range=[peaks[selected] - .5, peaks[selected] + .5])
+        for label, marker_mz, color, symbol in marker_sets:
+            marker_mz = np.asarray(marker_mz, dtype=float)
+            marker_mz = marker_mz[(marker_mz >= plot_mz[0]) & (marker_mz <= plot_mz[-1])]
+            if marker_mz.size:
+                figure.add_scatter(
+                    x=marker_mz,
+                    y=np.interp(marker_mz, plot_mz, plot_intensity),
+                    mode="markers",
+                    marker=dict(size=8, color=color, symbol=symbol),
+                    name=label,
+                    hovertemplate="m/z=%{x:.6f}<br>intensity=%{y:.6g}<extra></extra>",
+                )
+        figure.update_layout(
+            height=650,
+            title=f"处理后叠加 MS1 谱：{selected_name}",
+            xaxis_title="m/z",
+            yaxis_title="Summed intensity",
+        )
+        label_spectrum(figure, plot_mz, plot_intensity, peaks=peaks, names=labels,
+                       selected=selected if selected >= 0 else None)
+        st.plotly_chart(figure, theme=None, width="stretch", key="processed_summed_spectrum_plotly",
+                        config={"scrollZoom": True, "displaylogo": False})
+        _plotly_with_export(st, figure, "processed_summed_spectrum", render=False)
+    if data is not None:
+        _saved_assessment(st, data)
+        st.subheader(f"最终特征表（{data.n_vars} 个）")
+        feature_table = data.var.copy()
+        if "feature_id" not in feature_table:
             feature_table.insert(0, "feature_id", data.var_names.astype(str))
-            st.dataframe(feature_table, use_container_width=True, height=420, hide_index=True)
-
-        plugin_ui.sections(st, "preview", "processed")
-
-    if lockmass_tab.open:
-        with lockmass_tab:
-            lockmass_report(st, st.session_state.data)
-            plugin_ui.sections(st, "preview", "lockmass")
+        st.dataframe(feature_table, width="stretch", height=420, hide_index=True)
 
 
 def _gate_coordinates(data):
@@ -3470,6 +3664,14 @@ def page_annotation():
     render_annotation_page()
 
 
+def page_optimization():
+    import streamlit
+    from scMM.i18n import localize
+    from scMM.trial_ui import render_optimization
+
+    render_optimization(localize(streamlit), _terminal)
+
+
 def render_app():
     import streamlit as streamlit
     from scMM.i18n import localize
@@ -3482,8 +3684,8 @@ def render_app():
     language_selector(streamlit)
     apply_styles(st)
     pages = [
+        st.Page(page_optimization, title="参数优化", icon="📈", url_path="page_preview"),
         st.Page(page_data, title="数据导入与峰提取", icon="📥", default=True),
-        st.Page(page_preview, title="TIC / EIC / 质谱预览", icon="📈"),
         st.Page(page_preprocess, title="预处理与质量控制", icon="🧹"),
         st.Page(page_discovery, title="降维、聚类与轨迹", icon="🧭"),
         st.Page(page_analysis, title="统计与监督学习", icon="🧪"),
@@ -3530,6 +3732,9 @@ def render_app():
         monitor_job()
         st.stop()
     page_id = builtin_pages.get(navigation.url_path)
+    if page_id != "data" and st.session_state.get("open_data_results") and not st.session_state.get("data_result_notified"):
+        st.toast("处理完成，可在「数据导入与峰提取」查看结果。")
+        st.session_state.data_result_notified = True
     if page_id != "terminal":
         notice, content, diagnostics = st.empty(), st.container(), st.container()
         token = _page_log.set((diagnostics, [], notice))

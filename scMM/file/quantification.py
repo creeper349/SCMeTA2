@@ -24,5 +24,8 @@ def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fract
         parallel_workers=parallel_workers, backend=backend,
         progress_callback=lambda fraction, message: report(fraction, f"{path.name} · {message}"),
     )
+    if params.get("_trial"):
+        return peaks
     # Detection metadata already lives in the coordinator.
-    return quantify_cell_features(data, {}, peaks, params["feature_snr"], max_zero_fraction)
+    return quantify_cell_features(data, {}, peaks, params["feature_snr"], max_zero_fraction,
+                                  feature_enrichment_min=params.get("feature_enrichment_min", 0.1))

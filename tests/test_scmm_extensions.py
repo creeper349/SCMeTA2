@@ -232,6 +232,7 @@ st.session_state.data.uns["summed_spectra"] = {"one.mzML": {
     "candidate_mz": [150.], "retained_feature_mz": [150.],
 }}
 page_data()
+st.session_state.preview_view = "处理后叠加谱 / 特征"
 page_preview()
 """
     app = AppTest.from_string(script, default_timeout=40).run()

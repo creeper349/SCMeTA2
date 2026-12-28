@@ -278,6 +278,12 @@ def render_figure(figure, *, file_format="svg", width=8, height=6, dpi=300,
                     ax.text(annotation.x, annotation.y, clean(annotation.text), transform=ax.transAxes,
                             ha="center", va="bottom", fontsize=label_size)
                 elif xref == pair[0] and yref == pair[1]:
+                    if annotation.name in {"scmm_peak_label", "scmm_selected_mass"}:
+                        from html import unescape
+                        ax.text(annotation.x, annotation.y, unescape(clean(annotation.text)).replace("[手动]", "[Manual]"),
+                                ha="center", va=annotation.yanchor or "bottom", color=annotation.font.color,
+                                fontsize=label_size * .9, parse_math=False, clip_on=True)
+                        continue
                     xx = categories[pair].index(str(annotation.x)) if str(annotation.x) in categories[pair] else annotation.x
                     ax.annotate(clean(annotation.text), (xx, annotation.y), ha="center", fontsize=label_size)
             elif xref == "paper" and yref == "paper":
@@ -296,6 +302,10 @@ def render_figure(figure, *, file_format="svg", width=8, height=6, dpi=300,
                 continue
             for pair, ax in axes.items():
                 xref, yref = shape.xref or "x", shape.yref or "y"
+                if shape.name in {"scmm_peak_label", "scmm_selected_mass"} and (xref, yref) == pair:
+                    ax.plot([shape.x0, shape.x1], [shape.y0, shape.y1], color=shape.line.color,
+                            linestyle="--" if shape.line.dash == "dash" else "-", linewidth=.7, zorder=0)
+                    continue
                 if xref == pair[0] and yref == pair[1] + " domain" and shape.x0 == shape.x1:
                     ax.axvline(shape.x0, color="#666666", linestyle="--", linewidth=line_width)
                 elif yref == pair[1] and xref == pair[0] + " domain" and shape.y0 == shape.y1:

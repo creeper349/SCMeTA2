@@ -60,10 +60,14 @@ def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell 
     frames = np.asarray(preview["frame_id"])
     apex = np.asarray(preview["cell_apex"], dtype=bool) & mark_cells
     confirmed = apex & preview.get("confirmed_apex", apex)
-    window = np.asarray(preview["cell_window"], dtype=bool) & mark_cells
+    labels = np.asarray(preview.get("cell_window_id", preview["cell_window"]))
+    window = (labels > 0) & mark_cells
     edges = np.r_[rt[0], (rt[:-1] + rt[1:]) / 2, rt[-1]]
-    bounds = np.flatnonzero(np.diff(np.r_[False, window, False])).reshape(-1, 2)
-    spans = edges[bounds]
+    changed = labels[:-1] != labels[1:]
+    starts = np.flatnonzero(window & np.r_[True, changed])
+    stops = np.flatnonzero(window & np.r_[changed, True]) + 1
+    spans = np.column_stack((edges[starts], edges[stops]))
+    dividers = edges[1:-1][changed & window[:-1] & window[1:]]
     figure = go.Figure()
     for i, (label, cols) in enumerate(traces):
         y = preview["tic"] if cols is None else eic_trace(preview, cols)
@@ -78,8 +82,11 @@ def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell 
                                    hovertemplate=hover)
     if len(spans):
         path = " ".join(f"M {a},0 L {a},1 L {b},1 L {b},0 Z" for a, b in spans)
-        figure.add_shape(type="path", path=path, xref="x", yref="y domain", layer="below",
-                         fillcolor="#8ab7cd", opacity=.24, line_width=0)
+        shapes = [dict(type="path", path=path, xref="x", yref="y domain", layer="below",
+                       fillcolor="#8ab7cd", opacity=.24, line_width=0)]
+        shapes.extend(dict(type="line", x0=x, x1=x, y0=0, y1=1, xref="x", yref="y domain", layer="below",
+                           line=dict(color="#527e96", width=1, dash="dot")) for x in dividers)
+        figure.update_layout(shapes=shapes)
     figure.update_layout(title=title, xaxis_title="采集时间（min）", yaxis_title="信号强度",
                          meta={"scmm_cell_windows": spans.tolist(), "scmm_export_title": export_title},
                          height=460)
@@ -106,8 +113,38 @@ def chromatogram_figure(x, intensity, frames, marked, *, title, x_label, confirm
     return figure
 
 
-def processed_eic_panel(st, data, *, chromatogram=False):
+def _locate_ms1(state, chart_key, figure, source):
+    from scMM.i18n import tr
+
+    points = state[chart_key]["selection"]["points"]
+    if len(points) != 1:
+        return
+    point = points[0]
+    trace = figure.data[point.get("curve_number", 0)]
+    frame = int(trace.customdata[point.get("point_index", point.get("point_number"))])
+    state.update(preview_frame_target=(source, frame), preview_view=tr("MS1 质谱"))
+
+
+def frame_chart(st, figure, key, source):
+    import plotly.graph_objects as go
+    from scMM.plot.interaction import constrain_zoom
     from scMM.webapp import _plotly_with_export
+
+    constrain_zoom(figure)
+    # Plotly only sends selection events for markers, even on a line chart.
+    spec = figure.to_plotly_json()
+    for trace, original in zip(spec["data"], figure.data):
+        if original.mode == "lines":
+            trace.update(mode="lines+markers", marker=dict(size=4, opacity=0.01))
+            if len(original.x) > 2000:
+                trace["type"] = "scattergl"
+    chart_key = f"{key}_plotly"
+    st.plotly_chart(go.Figure(spec), width="stretch", key=chart_key, selection_mode="points",
+                    on_select=lambda: _locate_ms1(st.session_state, chart_key, figure, source))
+    _plotly_with_export(st, figure, key, render=False, zoom_constrained=True)
+
+
+def processed_eic_panel(st, data, *, chromatogram=False):
 
     if data is None:
         return
@@ -119,13 +156,16 @@ def processed_eic_panel(st, data, *, chromatogram=False):
     rt = np.asarray(preview["rt_seconds"]) / 60
     n = int(np.count_nonzero(preview["cell_apex"]))
     st.caption(f"首文件 {preview['source_file']} · {rt.min():.2f}–{rt.max():.2f} min · {n} 个细胞帧")
+    st.caption("点击曲线上的点可定位对应的 MS1 原始帧。")
     prefix = "processed_chrom" if chromatogram else "processed_eic"
+    prefs = st.session_state.setdefault("saved_signal_views", {}).setdefault(prefix, {})
     if chromatogram and "tic" in preview:
-        kind = st.radio("本次处理的色谱示例", ["TIC", "EIC"], horizontal=True, key="processed_chrom_type")
-        if kind == "TIC":
+        prefs["kind"] = st.radio("本次处理的色谱示例", ["EIC", "TIC"], index=int(prefs.get("kind") == "TIC"),
+                                 horizontal=True, key="processed_chrom_type")
+        if prefs["kind"] == "TIC":
             figure = eic_figure(preview, [("TIC", None)], title="示例 TIC",
                                 export_title="Example TIC", mark_cells=False)
-            _plotly_with_export(st, figure, "processed_tic")
+            frame_chart(st, figure, "processed_tic", preview["source_file"])
             st.divider()
             return
     if not chromatogram and n:
@@ -137,8 +177,10 @@ def processed_eic_panel(st, data, *, chromatogram=False):
             st.caption("阴影为细胞检测窗口，叉号为写入结果的细胞帧。切换特征可查看同一帧上的强度。")
     elif not chromatogram:
         st.info("首文件的有效采集时段内未检测到细胞。")
-    key = st.selectbox("EIC 特征名称使用的 var 字段", ["feature_id", *[k for k in data.var if k != "feature_id"]],
+    keys = ["feature_id", *[k for k in data.var if k != "feature_id"]]
+    key = st.selectbox("EIC 特征名称使用的 var 字段", keys, index=keys.index(prefs["var"]) if prefs.get("var") in keys else 0,
                        key="chrom_var_key" if chromatogram else "eic_var_key")
+    prefs["var"] = key
     names = {f"ref:{i}": f"Reference · m/z {preview['local_mz'][i]:.7f}" for i in preview["reference_columns"]}
     refs = list(names)
     feature_ids = np.asarray(preview["feature_ids"], dtype=str)
@@ -148,8 +190,10 @@ def processed_eic_panel(st, data, *, chromatogram=False):
     for feature, label, mass in zip(data.var_names, labels, masses):
         text = str(label) if pd.notna(label) and str(label).strip() else str(feature)
         names[f"var:{feature}"] = f"{text} · m/z {mass:.7f}" if pd.notna(mass) else text
-    chosen = st.multiselect("示例 EIC 特征", list(names), default=refs, format_func=names.get,
+    selected = [k for k in prefs.get("chosen", refs) if k in names]
+    chosen = st.multiselect("示例 EIC 特征", list(names), default=selected, format_func=names.get,
                             key=f"{prefix}_features_{id(data)}")
+    prefs["chosen"] = chosen
     missing = []
     for token in chosen:
         cols = [int(token[4:])] if token.startswith("ref:") else np.flatnonzero(feature_ids == token[4:])
@@ -158,12 +202,27 @@ def processed_eic_panel(st, data, *, chromatogram=False):
             missing.append(names[token])
             continue
         export_title = f"{'Example EIC' if chromatogram else 'Cell extraction EIC'} · {label}"
-        figure = eic_figure(preview, [(label, cols)], title=label, export_title=export_title,
-                            mark_cells=not chromatogram)
-        _plotly_with_export(st, figure, f"{prefix}_{token}")
+        figure = eic_figure(preview, [(label, cols)], title=label, export_title=export_title)
+        frame_chart(st, figure, f"{prefix}_{token}", preview["source_file"])
     if missing:
         st.info("首文件未提取到以下特征：" + "、".join(missing))
-    st.divider()
+    if not chromatogram:
+        _cell_records(st, data, preview)
+
+
+def _cell_records(st, data, preview):
+    obs = data.obs
+    if "frame_id" not in obs:
+        return
+    mask = obs["frame_id"].isin(preview["frame_id"])
+    if "source_file" in obs:
+        mask &= obs["source_file"].eq(preview["source_file"])
+    fields = ["frame_id", "cell_window_frames", "cell_window_duration_s", "cell_peak_fwhm_s", "reference_status"]
+    fields = [name for name in fields if name in obs]
+    fields.extend(name for name in obs if name.startswith("reference_peak_"))
+    if mask.any():
+        st.markdown("#### 细胞窗口与参考离子")
+        st.dataframe(obs.loc[mask, fields], height=min(300, 41 + int(mask.sum()) * 35), width="stretch")
 
 
 def lockmass_report(st, data):
@@ -171,7 +230,12 @@ def lockmass_report(st, data):
     from scMM.webapp import _plotly_with_export
 
     results = data.uns.get("lockmass") if data is not None else None
-    if not results or not results["files"]:
+    if not results or not results.get("files"):
+        if data is not None and data.uns.get("processing_workflow"):
+            from scMM.webapp import _preview_workflow_eic
+            _, frames = _preview_workflow_eic(st, data)
+            if "lockmass" in frames and not frames["lockmass"]:
+                st.caption("锁质量校正已关闭。")
         st.info("启用 lockmass 并完成提峰后，可在这里查看校正质控图。")
         return
     files = [results["files"][k] for k in sorted(results["files"], key=int)]
@@ -185,7 +249,8 @@ def lockmass_report(st, data):
         st.warning("此文件所有帧均使用原始质量轴。请核对背景离子、极性和搜索窗口。")
     drift = lockmass_drift(record)
     if drift is not None:
-        _plotly_with_export(st, drift, "lockmass_drift")
+        st.caption("点击质量偏差图上的点可定位对应的 MS1 原始帧。")
+        frame_chart(st, drift, "lockmass_drift", record["source_file"])
     distribution = lockmass_error_distribution(record)
     if distribution is not None:
         st.caption("校正前后比较同一批已校正帧中命中的锁离子。")

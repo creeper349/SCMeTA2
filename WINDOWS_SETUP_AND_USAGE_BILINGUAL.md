@@ -89,18 +89,15 @@ http://127.0.0.1:8501
 
 ### 5. 网页端基本使用流程
 
-1. **数据导入**：选择单个质谱文件或包含多个文件的目录。支持 mzML、mzXML，以及安装可选组件后的 Thermo RAW。
-2. **处理参数**：设置 reference m/z、ppm 容差、m/z 范围、分辨率、细胞信号阈值和特征信噪比等参数。
-3. **目录特征轴**：
-   - `shared`：所有文件共同构建统一特征轴。
-   - `independent`：每个文件独立提取特征，再按照 ppm 合并。
-4. **运行处理**：任务终端显示当前主步骤及小步骤进度。
-5. **检查结果**：在交互表格中查看 `X`、`obs` 和 `var`；细胞帧序号保存在 `obs["frame_id"]`。
-6. **信号预览**：查看 TIC、EIC、MS1 质谱、叠加质谱和标记细胞帧的 EIC。
-7. **后续分析**：执行归一化、插补、质控、降维、聚类、轨迹分析、监督学习和差异分析。
-8. **结果导出**：保存 H5AD、CSV、质控报告和图形结果。
+以下操作对应 `main` 分支。更新源码后请先运行 `setup_scmm.cmd`，再运行 `start_scmm.cmd`。
 
-reference m/z 必须能在指定 ppm 容差内匹配到实际峰，否则处理将停止并报告缺失的参考峰。分析主流程只使用 MS1 数据，多级质谱扫描保留其级别信息并与 MS1 分开。
+1. 在默认打开的「数据导入与峰提取」选择一个或多个文件，也可以选择整个目录。支持 mzML、mzXML 和安装可选读取组件后的 Thermo RAW。
+2. 选择流程模板。默认「先找细胞，再提特征」。按需选择跨文件叠谱、逐文件寻峰后合并候选 m/z，或逐文件独立定量后合并结果。
+3. 点击节点设置参考 m/z、EIC 算法、细胞判定与特征筛选条件。检查 m/z 范围、分辨率和裁剪区间。默认排除 MS2 帧。详见[正式提取指南](docs/processing_controls.md)。
+4. 可选用左侧「参数优化」先做小范围试算。点击「从文件处理复制」，检查参与试算的文件，选择[对照离子](docs/optimization_ions.md)，运行完整试算。在「参数比较」中选定方案，点击「应用此方案到文件处理」。详细步骤见[参数优化指南](docs/parameter_optimization.md)。
+5. 回到「数据导入与峰提取」，确认文件和 H5AD 输出位置，点击「开始峰提取」。点击「保存流程」可将节点、连线与参数保存为一个文件。
+6. 在「结果查看」检查 TIC、EIC、单帧质谱、细胞标记、叠加谱和锁质量校正结果。可在「结果与导出」查看 `X`、`obs` 和 `var`。细胞代表帧序号保存在 `obs["frame_id"]`。
+7. 按实验需求继续筛选、归一化、插补、质控、降维、聚类、轨迹分析、监督学习或差异分析，保存 H5AD、CSV 和图片。
 
 ### 6. 命令行使用（可选）
 
@@ -247,18 +244,15 @@ Close the launcher terminal or press `Ctrl+C` in that terminal to stop SCMeTA2.
 
 ### 5. Basic Web Workflow
 
-1. **Import data**: select one MS file or a directory. Supported inputs are mzML, mzXML, and Thermo RAW when the optional reader is installed.
-2. **Set processing parameters**: configure reference m/z, ppm tolerance, m/z range, resolution, cell-signal threshold, feature S/N threshold, and related parameters.
-3. **Choose a directory feature-axis strategy**:
-   - `shared`: build one common feature axis from all files.
-   - `independent`: extract each file independently and merge features by ppm.
-4. **Run processing**: the task terminal displays the current main-stage and sub-step progress.
-5. **Inspect results**: view `X`, `obs`, and `var` in interactive tables. Cell-frame numbers are stored in `obs["frame_id"]`.
-6. **Preview raw signals**: inspect TIC, EIC, MS1 spectra, summed spectra, and EIC traces with detected cell frames.
-7. **Continue analysis**: run normalization, imputation, QC, dimension reduction, clustering, trajectory analysis, supervised learning, and differential analysis.
-8. **Export results**: save H5AD, CSV, QC reports, and figures.
+These steps describe the `main` branch. After updating the source, run `setup_scmm.cmd` and then `start_scmm.cmd`.
 
-Each reference m/z must match an observed peak within the configured ppm tolerance. A missing reference peak stops processing and is reported. The main analysis pipeline uses MS1 scans; higher-level scans retain their level metadata and remain separated from MS1.
+1. In **Data import and peak extraction**, select one or more files or a folder. Supported inputs are mzML, mzXML and Thermo RAW with the optional reader.
+2. Select a workflow. The default detects cells before picking features. Other templates sum spectra across files, merge candidate lists before quantification, or quantify each file independently and merge the results.
+3. Select nodes to set reference m/z, EIC extraction, cell detection and feature filters. Check the m/z range, resolution and crop intervals. MS2 scans are excluded by default.
+4. Optionally open **Parameter Optimization**, choose **Copy from data import**, check the trial files and select **Control ions**. Run a full trial, compare settings and choose **Apply to data import**. See [Parameter optimization](README.md#parameter-optimization).
+5. Return to the import page, confirm the production files and H5AD destination, and start peak extraction. **Save workflow** stores nodes, connections and parameters in one file.
+6. Open **View Results** to check TIC, EIC, individual and summed spectra, detected cell windows and lock mass QC. Inspect `X`, `obs` and `var` in the results table. `obs["frame_id"]` records the representative frame for each cell.
+7. Continue with filtering, normalization, imputation, QC, dimension reduction, clustering, trajectory analysis, supervised learning or differential analysis. Save H5AD, CSV and figures as needed.
 
 ### 6. Command-Line Usage (Optional)
 

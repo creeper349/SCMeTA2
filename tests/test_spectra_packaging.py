@@ -40,7 +40,7 @@ def test_spectrum_ensure_checks_source_and_batch_api(tmp_path, monkeypatch, vers
     suffix = sysconfig.get_config_var("EXT_SUFFIX") if version == "broken" else ".py"
     binary = tmp_path / ("_spectra" + suffix)
     binary.write_text("pass" if version == "legacy" else
-                      "legacy_max = object()\nclass ScanBatch:\n    eic = prepare_sum = add_tile = object()\n")
+                      "legacy_max = pulse_boundaries = object()\nclass ScanBatch:\n    eic = prepare_sum = add_tile = object()\n")
     if version == "stale":
         os.utime(binary, (1, 1))
     monkeypatch.setattr(build_spectra, "ROOT", tmp_path)

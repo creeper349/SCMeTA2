@@ -17,6 +17,16 @@ def node_widget(app, node, field):
     return f"workflow_node_{app.session_state.workflow_generation}_{node}_{revision}{field}"
 
 
+def enter_reference(widget, text):
+    # AppTest looks up the typed text in its local options until the next render has saved it.
+    assert widget.proto.accept_new_options
+    widget.options.append(text)
+    app = widget.set_value(text).run()
+    current = app.selectbox(key=widget.key)
+    if text not in current.options:
+        current.options.append(text)
+
+
 def mz_workflow():
     graph = workflow_template("all")
     graph["nodes"] = [node for node in graph["nodes"] if node["id"] != "spectrum"]
@@ -116,7 +126,8 @@ def test_frame_node_can_disable_inherited_lockmass(tmp_path, monkeypatch):
     assert any("frames" in line and "lockmass=off" in line and oms.__version__ in line for line in progress)
 
 
-def test_cell_first_sums_only_confirmed_frames_and_quantifies_against_full_background(tmp_path):
+@pytest.mark.parametrize("trim, frames", [(True, {14}), (False, {13, 14, 15})])
+def test_cell_first_sums_only_confirmed_frames_and_quantifies_against_full_background(tmp_path, trim, frames):
     path = tmp_path / "events.mzML"
     exp = oms.MSExperiment()
     for i in range(31):
@@ -126,11 +137,15 @@ def test_cell_first_sums_only_confirmed_frames_and_quantifies_against_full_backg
     oms.MzMLFile().store(str(path), exp)
     cfg = ProcessingConfig(str(path), tmp_path / "cells.h5ad", [200.], mz_min=198., mz_max=224.,
                            cell_threshold=3, ms_peak_snr_threshold=0, baseline_window=7, noise_window=11, create_qc=False)
-    result, _, _ = run_processing(cfg, workflow=workflow_template("cells"))
+    graph = workflow_template("cells")
+    next(n for n in graph["nodes"] if n["kind"] == "cells")["parameters"]["trim_half_height"] = trim
+    result, _, _ = run_processing(cfg, workflow=graph)
     assert result.obs.frame_id.to_list() == [14]
+    assert result.obs.cell_window_frames.tolist() == [len(frames)]
+    assert set(np.flatnonzero(result.uns["eic_preview"]["cell_window"])) == frames
     assert result.obs.cell_keep_reference_snr.to_list() == [1]
     saved = result.uns["summed_spectra"][path.name]
-    _, expected = sum_spec(exp, mz_range=(198., 224.), frame_ids={13, 14, 15}).get_peaks()
+    _, expected = sum_spec(exp, mz_range=(198., 224.), frame_ids=frames).get_peaks()
     np.testing.assert_array_equal(saved["intensity"], expected)
     assert not np.any(np.abs(result.var["mz"] - 220.) < .01)
     index = np.abs(result.var["mz"].to_numpy() - 210.).argmin()
@@ -426,16 +441,16 @@ page_data()
     assert not app.exception and not app.error
     assert app.number_input(key=node_widget(app, "frames", "resolution")).value == 48000.
     app.selectbox(key="workflow_selected").set_value("reference").run()
-    assert app.number_input(key=node_widget(app, "reference", "reference_mz")).value == 200.
+    assert float(app.selectbox(key=node_widget(app, "reference", "reference_mz")).value) == 200.
     app.selectbox(key="workflow_selected").set_value("reference_ref2").run()
-    assert app.number_input(key=node_widget(app, "reference_ref2", "reference_mz")).value == 210.
+    assert float(app.selectbox(key=node_widget(app, "reference_ref2", "reference_mz")).value) == 210.
     app.selectbox(key="workflow_selected").set_value("cells").run()
-    assert not any(field.key == node_widget(app, "cells", "reference_mz") for field in app.text_area)
+    assert not any(field.key == node_widget(app, "cells", "reference_mz") for field in app.multiselect)
     app.button(key=node_widget(app, "cells", "edit_reference")).click().run()
     assert app.selectbox(key="workflow_selected").value == "reference"
-    app.number_input(key=node_widget(app, "reference", "reference_mz")).set_value(893.5417).run()
+    enter_reference(app.selectbox(key=node_widget(app, "reference", "reference_mz")), "893.5417")
     app.selectbox(key="workflow_selected").set_value("reference_ref2").run()
-    app.number_input(key=node_widget(app, "reference_ref2", "reference_mz")).set_value(874.7863).run()
+    enter_reference(app.selectbox(key=node_widget(app, "reference_ref2", "reference_mz")), "874.7863")
     app.selectbox(key="workflow_selected").set_value("cells").run()
     mode = app.selectbox(key=node_widget(app, "cells", "reference_mode"))
     assert mode.options == ["只要检出一个就判定为细胞", "多个均检出"]
@@ -500,15 +515,35 @@ page_data()
     app.radio[0].set_value(app.radio[0].options[1]).run()
     app.text_input(key="input_path").set_value(str(first)).run()
     app.number_input(key=node_widget(app, "frames", "mz_min")).set_value(90.).run()
+    app.text_input(key="workflow_name_0").set_value("My workflow").run()
+    app.selectbox(key="workflow_selected").set_value("reference").run()
+    enter_reference(app.selectbox(key=node_widget(app, "reference", "reference_mz")), "760.5851")
+    app.selectbox(key="workflow_selected").set_value("denoise").run()
+    app.number_input(key=node_widget(app, "denoise", "feature_snr")).set_value(5.25).run()
+    assert [b.label for b in app.get("download_button") if b.key.startswith("workflow_save")] == ["保存流程"]
+    assert set(documents) == {"scmm-workflow"}
     saved = documents["scmm-workflow"]
-    assert json.loads(documents["scmm-parameters"])["nodes"]["frames"]["parameters"]["resolution"] == 50000.
+    method = json.loads(saved)
+    assert method["name"] == "My workflow"
+    nodes = {node["id"]: node for node in method["nodes"]}
+    assert nodes["frames"]["parameters"]["resolution"] == 50000.
+    assert nodes["frames"]["auto_acquisition"] == ["mz_max", "resolution"]
+    assert nodes["denoise"]["parameters"]["feature_snr"] == 5.25
+    assert nodes["reference"]["parameters"]["reference_mz"] == 760.5851
 
+    app.selectbox(key="workflow_template_choice").set_value("all").run()
+    app.button(key="workflow_apply_template").click().run()
     app.text_input(key="input_path").set_value(str(second)).run()
     app.file_uploader(key="workflow_upload_config").set_value(
         ("workflow.json", saved.encode(), "application/json")
     ).run()
     app.button(key="workflow_load_config").click().run()
     assert not app.exception and not app.error
+    restored = app.session_state.workflow_graph
+    assert restored["name"] == method["name"]
+    assert restored["connections"] == method["connections"]
+    assert [node for node in restored["nodes"] if node["kind"] != "frames"] == [
+        node for node in method["nodes"] if node["kind"] != "frames"]
     assert app.number_input(key=node_widget(app, "frames", "resolution")).value == 60000.
     assert app.number_input(key=node_widget(app, "frames", "mz_min")).value == 90.
     assert app.number_input(key=node_widget(app, "frames", "mz_max")).value == 1300.
@@ -516,6 +551,14 @@ page_data()
     assert app.number_input(key=node_widget(app, "frames", "resolution")).value == 75000.
     assert app.number_input(key=node_widget(app, "frames", "mz_min")).value == 90.
     assert app.number_input(key=node_widget(app, "frames", "mz_max")).value == 1600.
+    app.text_input(key="input_path").set_value("").run()
+    assert app.number_input(key=node_widget(app, "frames", "resolution")).value == 50000.
+    assert app.number_input(key=node_widget(app, "frames", "mz_min")).value == 90.
+    assert app.number_input(key=node_widget(app, "frames", "mz_max")).value == 1500.
+    app.number_input(key=node_widget(app, "frames", "resolution")).set_value(17500.).run()
+    app.text_input(key="input_path").set_value(str(second)).run()
+    assert app.number_input(key=node_widget(app, "frames", "resolution")).value == 17500.
+    assert app.number_input(key=node_widget(app, "frames", "mz_max")).value == 1300.
 
 
 def test_cycle_and_wrong_port_are_rejected():
@@ -601,6 +644,9 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
         assert job.done.wait(timeout=10)
         app.run()  # AppTest needs an explicit tick for the background monitor.
     assert not app.exception
+    assert app.session_state.data_results_active
+    app.button(key="back_to_processing").click().run()
+    assert not app.exception
     assert app.text_input(key="input_path").value == input_path
     assert app.text_input(key="processing_output_path").value == output_path
     assert app.checkbox(key=node_widget(app, "output", "create_qc")).value is False
@@ -608,7 +654,8 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("operator", "expected"), [("AND", ["a.mzML"]), ("OR", ["a.mzML", "b.mzML", "c.mzML"])])
-def test_cell_logic_combines_windows_by_source_and_original_frame(tmp_path, operator, expected):
+@pytest.mark.parametrize("trim", [False, True])
+def test_cell_logic_combines_windows_by_source_and_original_frame(tmp_path, operator, expected, trim):
     a, b, c = paths = [tmp_path / f"{name}.mzML" for name in "abc"]
     for path in paths:
         exp = oms.MSExperiment()
@@ -641,9 +688,20 @@ def test_cell_logic_combines_windows_by_source_and_original_frame(tmp_path, oper
         graph["connections"].append({"source": src, "target": dst, "port": port})
     config = ProcessingConfig([str(path) for path in paths], tmp_path / "logic.h5ad", [200.],
                               mz_min=198., mz_max=224., cell_threshold=3, ms_peak_snr_threshold=0.,
-                              baseline_window=7, noise_window=11, feature_snr=0., create_qc=False)
+                              baseline_window=7, noise_window=11, feature_snr=0., create_qc=False,
+                              trim_half_height=trim)
+    if trim and operator == "AND":
+        with pytest.raises(ValueError, match="no confirmed windows"):
+            run_processing(config, workflow=graph)
+        return
     _, output, _ = run_processing(config, workflow=graph)
     result = CyESIData.read(output)
+    if trim:
+        # The two original windows overlap, but the cores lie one scan apart.
+        assert result.obs.source_file.astype(str).tolist() == ["a.mzML", "a.mzML", "b.mzML", "c.mzML"]
+        assert result.obs.frame_id.tolist() == [28, 30, 28, 30]
+        assert result.obs.cell_window_frames.eq(1).all()
+        return
     assert result.obs.source_file.astype(str).to_list() == expected
     assert result.obs.frame_id.iloc[0] in [28, 30]
     assert result.obs.frame_id.mod(2).eq(0).all()
@@ -773,7 +831,7 @@ page_data()
     assert not app.exception
 
 
-def test_reference_height_editor_persists_adaptive_settings():
+def test_reference_height_editor_persists_four_modes_and_updates_old_files():
     from streamlit.testing.v1 import AppTest
 
     app = AppTest.from_string("""
@@ -785,15 +843,39 @@ page_data()
     app.radio[0].set_value(app.radio[0].options[1]).run()
     app.selectbox(key="workflow_selected").set_value("cells").run()
     key = f"workflow_node_{app.session_state.workflow_generation}_cells"
+    assert app.checkbox(key=f"{key}_trim_half_height").value
+    app.checkbox(key=f"{key}_trim_half_height").uncheck().run()
     assert app.selectbox(key=f"{key}_height_mode").value == "off"
-    app.selectbox(key=f"{key}_height_mode").set_value("auto").run()
+    assert len(app.selectbox(key=f"{key}_height_mode").options) == 4
+    for mode, field, value, stored in (("manual", "height", 400., 400.),
+                                       ("quantile", "height_quantile", 30., .3),
+                                       ("noise", "height_multiplier", 4., 4.)):
+        app.selectbox(key=f"{key}_height_mode").set_value(mode).run()
+        app.number_input(key=f"{key}_{field}").set_value(value).run()
+        params = parameters_file(app.session_state.workflow_graph, {})["nodes"]["cells"]["parameters"]
+        assert params["reference_height"]["mode"] == mode
+        assert params["reference_height"][field.removeprefix("height_")] == stored
+    app.selectbox(key=f"{key}_height_mode").set_value("off").run()
+    graph = app.session_state.workflow_graph
+    node = next(n for n in graph["nodes"] if n["id"] == "cells")
+    assert node["parameters"].get("reference_height") is None
+    node["parameters"]["reference_height"] = {"mode": "auto", "height": 100000.,
+                                               "blank_files": "old.mzML", "background_minutes": "0-0.8"}
+    app.file_uploader(key="workflow_upload_config").set_value(("old.json", config_json(graph).encode(), "application/json")).run()
+    app.button(key="workflow_load_config").click().run()
+    assert any("旧版最低强度设置已更新" in w.value for w in app.warning)
+    app.selectbox(key="workflow_selected").set_value("cells").run()
+    key = f"workflow_node_{app.session_state.workflow_generation}_cells"
+    assert len(app.selectbox(key=f"{key}_height_mode").options) == 4
+    assert app.selectbox(key=f"{key}_height_mode").value == "manual"
+    assert app.number_input(key=f"{key}_height").value == 100000.
     app.number_input(key=f"{key}_height").set_value(150000.).run()
-    app.text_area(key=f"{key}_height_intervals").set_value("0-0.8").run()
     app.text_area(key=f"{key}_height_overrides").set_value("734.5929 = 100000").run()
     graph = app.session_state.workflow_graph
-    settings = parameters_file(graph, {})["nodes"]["cells"]["parameters"]["reference_height"]
-    assert settings == {"mode": "auto", "height": 150000., "overrides": "734.5929 = 100000",
-                        "blank_files": "", "background_minutes": "0-0.8"}
+    params = parameters_file(graph, {})["nodes"]["cells"]["parameters"]
+    assert params["trim_half_height"] is False
+    settings = params["reference_height"]
+    assert settings == {"mode": "manual", "height": 150000., "overrides": "734.5929 = 100000"}
     assert not app.exception and not app.error
 
 
@@ -811,32 +893,38 @@ def test_reference_height_uses_baseline_corrected_apex_per_ion(mode, confirmed):
     assert result["reference_confirmed"].tolist() == confirmed
 
 
-@pytest.mark.parametrize("source", ["manual", "blank", "interval", "fallback"])
-def test_workflow_calibrates_and_records_reference_height(tmp_path, source):
-    def write(path, intensities):
-        exp = oms.MSExperiment()
-        for i, height in enumerate(intensities):
-            exp.addSpectrum(spectrum([200., 210.], [height, height * 2], i))
-        oms.MzMLFile().store(str(path), exp)
+@pytest.mark.parametrize(("old", "new"), [
+    ({"mode": "auto"}, None),
+    ({"mode": "auto", "height": 75.}, {"mode": "manual", "height": 75., "overrides": ""}),
+    ({"mode": "auto", "overrides": "200 = 80"}, {"mode": "manual", "height": 0., "overrides": "200 = 80"}),
+    ({"mode": "manual", "height": 20.}, {"mode": "manual", "height": 20.}),
+])
+def test_old_pulse_threshold_migrates_workflow_and_parameters(old, new):
+    from scMM.processing_graph import apply_parameters, read_workflow
 
-    raw, blank = tmp_path / "sample.mzML", tmp_path / "blank.mzML"
-    heights = np.full(950, 2.)
-    heights[900], heights[920] = 45., 120.
-    if source == "interval":
-        heights[:880] = 20.
-        heights[2:880:4] += 60.
-    write(raw, heights)
-    if source == "blank":
-        background = np.full(850, 2.)
-        background[2::4] += 60.
-        write(blank, background)
+    graph = workflow_template("cells")
+    cell = next(node for node in graph["nodes"] if node["id"] == "cells")
+    cell["parameters"]["reference_height"] = {**old, "blank_files": "missing.mzML", "background_minutes": "0-4"}
+    changed = read_workflow(graph)
+    restored, _, _, _ = apply_parameters(workflow_template("cells"), parameters_file(graph, {}))
+    for updated in (changed, restored):
+        params = parameters_file(updated, {})["nodes"]["cells"]["parameters"]
+        assert params["reference_height"] == new
+        assert read_workflow(updated) == updated
+    assert cell["parameters"]["reference_height"]["blank_files"] == "missing.mzML"
+
+
+def test_workflow_uses_manual_cutoff_from_old_file(tmp_path):
+    raw = tmp_path / "sample.mzML"
+    exp = oms.MSExperiment()
+    for i in range(95):
+        height = {20: 45., 70: 120.}.get(i, 2.)
+        exp.addSpectrum(spectrum([200., 210.], [height, height * 2], i))
+    oms.MzMLFile().store(str(raw), exp)
     graph = workflow_template("cells")
     cell = next(node for node in graph["nodes"] if node["id"] == "cells")
     cell["parameters"]["reference_height"] = {
-        "mode": "manual" if source == "manual" else "auto",
-        "height": 80. if source in {"manual", "fallback"} else None,
-        "blank_files": str(blank) if source == "blank" else "",
-        "background_minutes": "0-14" if source == "interval" else "",
+        "mode": "auto", "height": 80., "blank_files": "missing.mzML", "background_minutes": "0-4",
     }
     config = ProcessingConfig(str(raw), str(tmp_path / "process.h5ad"), [200.],
                               mz_min=198., mz_max=212., cell_threshold=6, reference_snr_threshold=0.,
@@ -846,9 +934,6 @@ def test_workflow_calibrates_and_records_reference_height(tmp_path, source):
     result = CyESIData.read(output)
     qc = result.uns["workflow_preview"]["cells"]["reference_height_qc"]["0"]
     assert (qc["before"], qc["after"]) == (2, 1)
-    assert qc["references"]["0"]["source"] == source
-    expected = 60. if source in {"blank", "interval"} else 80.
-    assert qc["references"]["0"]["minimum"] == pytest.approx(expected, rel=0.01)
-    assert result.obs.frame_id.to_list() == [920]
-    if source in {"blank", "interval"}:
-        assert qc["references"]["0"][f"{source}_pulses"] >= 200
+    assert qc["references"]["0"] == {"source": "manual", "minimum": 80., "mz": 200.}
+    assert result.obs.frame_id.to_list() == [70]
+    assert "blank_files" not in result.uns["processing_workflow"]

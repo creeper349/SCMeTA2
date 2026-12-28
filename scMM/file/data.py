@@ -117,13 +117,42 @@ def _log_memory_usage(message: str) -> None:
     logging.info(" | ".join(parts))
 
 
-def _merged_reference_qc(first, obs):
+def _merged_reference_qc(objects, obs):
     if "cell_keep_reference_snr" not in obs:
         return {}
-    processing = first.uns.get("processing", {})
+    processing = objects[0].uns.get("processing", {})
     settings = {key: processing[key] for key in ("reference_mode", "reference_snr_threshold", "reference_noise_floor")
                 if key in processing}
+    reports = [report for obj in objects for report in obj.uns.get("processing", {}).get("reference_height_qc", {}).values()]
+    if reports:
+        settings["reference_height_qc"] = {str(i): report for i, report in enumerate(reports)}
     return dict(settings, n_reference_confirmed=int(obs["cell_keep_reference_snr"].sum()))
+
+
+def _merge_feature_filter(result, objects, local_maps=None):
+    """Keep the per-file decisions and the best retained score on the union axis."""
+    records = {}
+    best = np.full(result.n_vars, np.nan)
+    for i, obj in enumerate(objects):
+        if "feature_enrichment" not in obj.var:
+            continue
+        scores = obj.var["feature_enrichment"].to_numpy()
+        if local_maps is None:
+            dest = result.var_names.get_indexer(obj.var_names)
+        else:
+            dest = np.empty(obj.n_vars, dtype=np.intp)
+            for j, indices in local_maps[i].items():
+                dest[indices] = j
+        np.fmax.at(best, dest, scores)
+        for record in obj.uns.get("feature_filter", {}).values():
+            records[str(len(records))] = record
+    if records:
+        result.var["feature_enrichment"] = best
+        result.uns["feature_filter"] = records
+        result.uns["processing"].update(
+            feature_enrichment_summary="max_retained_per_file",
+            **{k: records["0"][k] for k in ("feature_enrichment_min", "max_zero_fraction")},
+        )
 
 
 def _validate_float_dtype(dtype):
@@ -486,6 +515,7 @@ class CyESIData(AnnData):
         preview_features=None,
         extraction_result=None,
         reference_trace=None,
+        reference_height=None, native_ids=None, lockmass_factors=None,
         debug_hook=None,
         progress_callback=None,
         **preprocess_kwargs,
@@ -496,7 +526,15 @@ class CyESIData(AnnData):
         if frame_rt is None:
             frame_rt = frame_obs.get("rt", preview_rt)
         result = extraction_result
+        gate_report = None
         if result is None:
+            if reference_height:
+                from .reference_height import height_message, height_report, reference_limits
+                minimum, records = reference_limits(
+                    source_file, frame_data, reference_mz, reference_height, preprocess_kwargs.get("ppm_tolerance", 10.),
+                    native_ids=native_ids, factors=lockmass_factors,
+                )
+                preprocess_kwargs["reference_min_height"] = minimum
             if preprocess_kwargs.get("parallel_workers") is None:
                 options = dict(compute_threads=0, feature_block_size=preprocess_kwargs.get("feature_block_size", 256))
                 preprocess_kwargs["parallel_workers"] = denoise_threads(options, 1, frame_data.shape[1], len(frame_data))
@@ -510,6 +548,10 @@ class CyESIData(AnnData):
                 progress_callback=progress_callback,
                 **preprocess_kwargs,
             )
+            if reference_height and records:
+                gate_report = height_report(source_file, result, records)
+                if progress_callback:
+                    progress_callback(1., height_message(gate_report))
         if debug_hook is not None:
             debug_hook(
                 "find_cells",
@@ -571,12 +613,13 @@ class CyESIData(AnnData):
 
         cell_df = result["cell_df"].copy()
         cell_df.index = obs.index
+        keep = result["kept_columns"].to_numpy(dtype=bool)
+        scores = result["feature_enrichment"].to_numpy()
         var = pd.DataFrame(
             {
                 "mz": cell_df.columns.astype(float),
-                "zero_fraction": result["zero_fraction"].to_numpy()[
-                    result["kept_columns"].to_numpy(dtype=bool)
-                ],
+                "zero_fraction": result["zero_fraction"].to_numpy()[keep],
+                "feature_enrichment": scores[keep],
             },
             index=pd.Index(cell_df.columns.astype(str), name="feature_id"),
         )
@@ -591,11 +634,28 @@ class CyESIData(AnnData):
             "n_reference_confirmed": int(confirmed.sum()),
             "n_frames": int(len(frame_data)),
             "n_cells": int(len(cell_df)),
+            "feature_enrichment_min": result["feature_enrichment_min"],
+            "max_zero_fraction": result["max_zero_fraction"],
         }
+        if gate_report:
+            processing["reference_height_qc"] = {"0": gate_report}
         if result["reference_snr_threshold"] is not None:
             processing["reference_snr_threshold"] = result["reference_snr_threshold"]
         uns = {
             "files": {Path(source_file).name: dict(file_meta)},
+            "feature_filter": {"0": {
+                "source_file": Path(source_file).name,
+                "mz": result["kept_columns"].index.to_numpy(dtype=float),
+                "feature_enrichment": scores,
+                "zero_fraction": result["zero_fraction"].to_numpy(),
+                "n_detected": result["n_detected"],
+                "kept": keep,
+                "n_cell_frames": int(result["cell_mask"].sum()),
+                "n_frames": int(len(frame_data)),
+                "n_cells": int(len(cell_df)),
+                "feature_enrichment_min": result["feature_enrichment_min"],
+                "max_zero_fraction": result["max_zero_fraction"],
+            }},
             "file_meta": {
                 "name": Path(source_file).stem,
                 "reference_mz": processing["reference_mz_requested"],
@@ -784,7 +844,7 @@ class CyESIData(AnnData):
             source_file=file_path,
             file_meta=file_meta,
             dtype=dtype,
-            frame_rt=frame_meta.get("rt"),
+            frame_rt=frame_meta.get("rt"), native_ids=frame_meta.get("native_id"), lockmass_factors=factors,
             preview_rt=frame_meta.get("rt") if save_eic_preview else None,
             preview_tic=frame_meta.get("tic"),
             parallel_workers=threads["denoise"],
@@ -1056,7 +1116,8 @@ class CyESIData(AnnData):
                     source_file=path,
                     file_meta=file_meta,
                     dtype=dtype,
-                    frame_rt=frame_meta.get("rt"),
+                    frame_rt=frame_meta.get("rt"), native_ids=frame_meta.get("native_id"),
+                    lockmass_factors=correction_factors(calibrations.get(path)),
                     preview_rt=frame_meta.get("rt") if save_eic_preview and file_index == 0 else None,
                     preview_tic=frame_meta.get("tic"),
                     shared_preview=True,
@@ -1167,7 +1228,7 @@ class CyESIData(AnnData):
                     "architecture": "shared_axis_sequential",
                     "n_files": len(file_records),
                     "reference_mode": reference_mode,
-                    **_merged_reference_qc(objects[0], obs),
+                    **_merged_reference_qc(objects, obs),
                     "ppm_tol": float(ppm_tol),
                     "resolution": float(resolution),
                     "centroid_profile": centroid_profile_settings(centroid_profile),
@@ -1178,6 +1239,7 @@ class CyESIData(AnnData):
             },
             layers=_quantification_layers(combined_snr.to_numpy(dtype=dtype, copy=False), valid),
         )
+        _merge_feature_filter(result, objects)
         if "eic_preview" in objects[0].uns:
             result.uns["eic_preview"] = select_preview_features(objects[0].uns["eic_preview"], dict(zip(all_features, all_features)))
         if calibrations:
@@ -1300,7 +1362,7 @@ class CyESIData(AnnData):
                 "resolution": float(resolution),
                 "centroid_profile": centroid_profile_settings(processing.get("centroid_profile")),
                 **{name: value for name, value in processing.items() if name.startswith("overlap_")},
-                **_merged_reference_qc(objects[0], result.obs),
+                **_merged_reference_qc(objects, result.obs),
                 **({"ms_level": 1} if exclude_ms2 else {"ms_levels": [1, 2]}),
                 "mz_range": list(map(float, mz_range)),
             }
@@ -1399,6 +1461,7 @@ class CyESIData(AnnData):
             },
         )
         result.uns["summed_spectra"] = summed_spectra
+        _merge_feature_filter(result, objects, local_maps)
         if "eic_preview" in objects[0].uns:
             feature_map = {objects[0].var_names[i]: feature_ids[j]
                            for j, indices in local_maps[0].items() for i in indices}

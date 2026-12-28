@@ -161,7 +161,7 @@ def load_thermo_raw(path: str, *, centroid_ms2=False):
         return exp, metadata
 
 
-def read_raw_acquisition_settings(path, max_scans=32):
+def read_raw_acquisition_settings(path, max_scans=32, *, polarities=None):
     adapter, device = _load_api()
     raw = adapter.FileFactory(str(Path(path).resolve()))
     windows, resolutions = [], []
@@ -169,8 +169,13 @@ def read_raw_acquisition_settings(path, max_scans=32):
     try:
         raw.SelectInstrument(device.MS, 1)
         for scan in range(int(raw.RunHeaderEx.FirstSpectrum), int(raw.RunHeaderEx.LastSpectrum) + 1):
-            if int(raw.GetFilterForScanNumber(scan).MSOrder) != 1:
+            scan_filter = raw.GetFilterForScanNumber(scan)
+            if int(scan_filter.MSOrder) != 1:
                 continue
+            if polarities is not None:
+                sign = str(getattr(scan_filter, "Polarity", "")).lower()
+                if sign in ("positive", "negative", "+", "-"):
+                    polarities.add("+" if sign in ("positive", "+") else "-")
             stats = raw.GetScanStatsForScanNumber(scan)
             windows.append((float(stats.LowMass), float(stats.HighMass)))
             trailer = raw.GetTrailerExtraInformation(scan)

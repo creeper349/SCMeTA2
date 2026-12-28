@@ -161,7 +161,7 @@ def test_navigation_monitor_resumes_completed_task():
         app.run()
         assert not app.exception
         assert received == ["complete"]
-        assert any(header.value == "数据导入与 CyESI 峰提取" for header in app.header)
+        assert any(header.value == "数据导入与峰提取" for header in app.header)
     finally:
         release.set()
 

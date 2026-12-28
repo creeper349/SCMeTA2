@@ -16,7 +16,7 @@ def resolve_ms_files(inputs):
     return list(dict.fromkeys(files))
 
 
-def _xml_settings(path, max_scans=32):
+def _xml_settings(path, max_scans=32, *, polarities=None):
     windows, resolutions, groups = [], [], {}
     count = 0
     with open(path, "rb") as handle:
@@ -37,6 +37,11 @@ def _xml_settings(path, max_scans=32):
                                                     if p.get("accession") == "MS:1000511"), None)
             if str(level) == "1":
                 count += 1
+                if polarities is not None:
+                    signs = {"MS:1000130": "+", "MS:1000129": "-"}
+                    polarities.update(signs[p["accession"]] for p in params if p.get("accession") in signs)
+                    if element.get("polarity") in ("+", "-"):
+                        polarities.add(element.get("polarity"))
                 lower = [float(p["value"]) for p in params if p.get("accession") == "MS:1000501"]
                 upper = [float(p["value"]) for p in params if p.get("accession") == "MS:1000500"]
                 if lower and upper:
@@ -68,12 +73,15 @@ def read_acquisition_settings(paths):
     rows = []
     for path in resolve_ms_files(paths):
         row = {"file": str(path)}
+        polarities = set()
         try:
             if path.suffix.lower() == ".raw":
                 from .thermo_raw import read_raw_acquisition_settings
-                windows, resolutions, count = read_raw_acquisition_settings(path)
+                windows, resolutions, count = read_raw_acquisition_settings(path, polarities=polarities)
             else:
-                windows, resolutions, count = _xml_settings(path)
+                windows, resolutions, count = _xml_settings(path, polarities=polarities)
+            if polarities:
+                row["polarity"] = "/".join(sorted(polarities))
             windows = [(low, high) for low, high in windows if 0 < low < high]
             resolutions = [value for value in resolutions if isfinite(value) and value > 0]
             row.update(scans=count, windows=windows, resolutions=sorted(set(resolutions)))

@@ -63,7 +63,7 @@ class ProcessingConfig:
     feature_snr: float = 3.0
     baseline_window: int = 51
     noise_window: int = 51
-    max_zero_fraction: float = 0.9
+    max_zero_fraction: float = 0.995
     feature_block_size: int = 256
     metadata_path: str = ""
     frame_metadata: tuple[str, ...] = ()
@@ -81,6 +81,9 @@ class ProcessingConfig:
     centroid_profile: dict | None = None
     backend: str = "auto"
     serial_steps: tuple[str, ...] = ()
+    trim_half_height: bool = True
+    reference_height: dict | None = None
+    feature_enrichment_min: float = 0.1
 
 
 def run_processing(
@@ -183,6 +186,7 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         "prominence_ratio": config.prominence_ratio,
         "distance": config.peak_distance,
         "cell_signal_threshold": config.cell_threshold,
+        "trim_half_height": config.trim_half_height,
         "feature_snr_threshold": config.feature_snr,
         "reference_snr_threshold": config.reference_snr_threshold,
         "reference_noise_floor": config.reference_noise_floor,
@@ -190,6 +194,7 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         "baseline_window": config.baseline_window,
         "noise_window": config.noise_window,
         "max_zero_fraction": config.max_zero_fraction,
+        "feature_enrichment_min": config.feature_enrichment_min,
         "feature_block_size": config.feature_block_size,
         "parallel_workers": config.parallel_workers,
         "serial_steps": config.serial_steps,
@@ -200,6 +205,8 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         "file_ranges": config.file_ranges,
         "progress_callback": progress_callback,
     }
+    if config.reference_height:
+        kwargs["reference_height"] = config.reference_height
     if config.mass_axis is not None:
         kwargs["mass_axis"] = config.mass_axis
     if config.lockmass is not None:

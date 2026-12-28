@@ -20,7 +20,7 @@ graph.on('plotly_relayout', function(event) {
     }
     Plotly.relayout(graph, {
         'shapes[0].x0': lower, 'shapes[0].x1': upper,
-        'yaxis2.range': [0, maximum * 1.15 || 1]
+        'yaxis2.range': [0, maximum * 1.30 || 1]
     });
 });
 """
@@ -50,14 +50,19 @@ def spectrum_overview_figure(detail):
     minimum, maximum = min(full.x), max(full.x)
     figure.add_shape(type="rect", x0=lower, x1=upper, y0=0, y1=1, xref="x", yref="y domain",
                      fillcolor="rgba(214,39,40,.18)", line=dict(color="#d62728", width=1))
+    for label in detail.layout.annotations:
+        figure.add_annotation(label, xref="x2", yref="y2")
+    for line in detail.layout.shapes:
+        figure.add_shape(line, xref="x2", yref="y2")
     figure.update_xaxes(range=[minimum, maximum], fixedrange=True, row=1, col=1)
     figure.update_yaxes(range=[0, max(full.y) * 1.08 or 1], fixedrange=True,
                        title_text="Total", row=1, col=1)
-    figure.update_xaxes(range=[lower, upper], minallowed=minimum, maxallowed=maximum,
+    figure.update_xaxes(detail.layout.xaxis.to_plotly_json(), range=[lower, upper], minallowed=minimum, maxallowed=maximum,
                        title_text="m/z", row=2, col=1)
-    figure.update_yaxes(range=list(detail.layout.yaxis.range), minallowed=0,
+    figure.update_yaxes(detail.layout.yaxis.to_plotly_json(), range=list(detail.layout.yaxis.range), minallowed=0,
                        title_text="Summed intensity", row=2, col=1)
     figure.update_layout(template="plotly_white", height=740, title=detail.layout.title.text,
+                         hoverlabel=detail.layout.hoverlabel, font=detail.layout.font,
                          margin=dict(l=75, r=30, t=65, b=50), dragmode="zoom",
                          uirevision=detail.layout.uirevision, legend=dict(orientation="h", y=-.12))
     return figure

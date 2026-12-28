@@ -19,7 +19,7 @@ def _probe(binary, *, check=False):
 spec = importlib.util.spec_from_file_location('_spectra', sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-mod.ScanBatch.eic, mod.ScanBatch.prepare_sum, mod.ScanBatch.add_tile, mod.legacy_max
+mod.ScanBatch.eic, mod.ScanBatch.prepare_sum, mod.ScanBatch.add_tile, mod.legacy_max, mod.pulse_boundaries
 """
     return subprocess.run([sys.executable, "-I", "-B", "-c", code, binary], check=check,
                           stderr=None if check else subprocess.DEVNULL).returncode == 0

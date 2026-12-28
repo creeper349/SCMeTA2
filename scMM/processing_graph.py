@@ -27,11 +27,12 @@ NODE_TYPES = {
             ("extraction_method", "ppm_tol", "window_reduction", "gaussian_sigma_fraction", "centroid_match",
              "reuse_file_centroids", "centroid_intensity_mode", "prominence_ratio", "peak_distance",
              *OVERLAP_DEFAULTS, "file_workers", "compute_threads")),
-    "cells": ("识别细胞脉冲", "cells", {"eic": "eic"}, ("reference_mz", "reference_mode", "cell_threshold", "reference_snr_threshold", "reference_noise_floor", "baseline_window", "noise_window", "reference_height")),
+    "cells": ("识别细胞脉冲", "cells", {"eic": "eic"}, ("reference_mz", "reference_mode", "cell_threshold", "reference_snr_threshold", "reference_noise_floor", "baseline_window", "noise_window", "trim_half_height", "reference_height")),
     "cell_logic": ("细胞窗口逻辑运算", "cells", {"a": "cells", "b": "cells"}, ("logic_operation",)),
     "denoise": ("特征降噪", "peaks", {"eic": "eic", "cells": "cells"},
                 ("feature_snr", "baseline_window", "noise_window", "feature_block_size", "file_workers", "compute_threads", "denoise_execution")),
-    "quantify": ("定量并输出 H5AD", "result", {"peaks": "peaks"}, ("max_zero_fraction", "feature_merge_ppm", "frame_metadata", "create_qc")),
+    "quantify": ("定量并输出 H5AD", "result", {"peaks": "peaks"},
+                 ("max_zero_fraction", "feature_enrichment_min", "feature_merge_ppm", "frame_metadata", "create_qc")),
 }
 PORT_LABELS = {"frames": "质谱帧", "spectrum": "质谱图", "mz": "目标 m/z", "eic": "EIC",
                "cells": "细胞窗口", "peaks": "降噪后的特征", "result": "H5AD"}
@@ -40,8 +41,8 @@ COMMON_PARAMETERS = (
     "reference_mz", "reference_mode", "feature_merge_ppm", "ppm_tol",
     "mz_min", "mz_max", "resolution", "resample_points_per_fwhm", "ms_peak_snr_threshold",
     "prominence_ratio", "peak_distance", "cell_threshold", "feature_snr", "baseline_window",
-    "noise_window", "max_zero_fraction", "feature_block_size", "frame_metadata", "create_qc",
-    "reference_snr_threshold", "reference_noise_floor", "exclude_ms2", "lockmass", "centroid_profile",
+    "noise_window", "max_zero_fraction", "feature_enrichment_min", "feature_block_size", "frame_metadata", "create_qc",
+    "reference_snr_threshold", "reference_noise_floor", "trim_half_height", "reference_height", "exclude_ms2", "lockmass", "centroid_profile",
 )
 CENTROID_PROFILE_DEFAULTS = {
     "peak_shape": "gaussian", "intensity_mode": "apex", "width_factor": 1.0, "eta": 0.2, "radius": 2.5,
@@ -68,16 +69,62 @@ def uses_compute_threads(nodes, default=None):
                default if node.get("kind") in THREADED_NODES else 1) != 1 for node in nodes)
 
 
+def _upgrade_reference_height(settings):
+    """Keep only explicit thresholds from a legacy blank calibration."""
+    if not isinstance(settings, dict):
+        return settings
+    if settings.get("mode") == "auto":
+        height, overrides = settings.get("height"), settings.get("overrides", "").strip()
+        if height is None and not overrides:
+            return None
+        return {"mode": "manual", "height": 0. if height is None else height, "overrides": overrides}
+    if "blank_files" in settings or "background_minutes" in settings:
+        return {k: v for k, v in settings.items() if k not in ("blank_files", "background_minutes")}
+    return settings
+
+
+def upgrade_pulse_settings(document):
+    """Upgrade workflow and parameter files without changing the caller's document."""
+    def entries(doc):
+        nodes = doc.get("nodes", [])
+        yield doc
+        yield from nodes.values() if isinstance(nodes, dict) else nodes
+
+    upgraded = {}
+    for i, entry in enumerate(entries(document)):
+        original = entry.get("parameters", {}).get("reference_height")
+        current = _upgrade_reference_height(original)
+        if current is not original:
+            upgraded[i] = current
+    if upgraded:
+        document = deepcopy(document)
+        for i, entry in enumerate(entries(document)):
+            if i in upgraded:
+                entry["parameters"]["reference_height"] = upgraded[i]
+    return document
+
+
 def reference_height_settings(settings):
     """Parse the optional pulse-height gate from an editor or saved method."""
+    settings = _upgrade_reference_height(settings)
     settings = {} if settings is None else settings
     if not isinstance(settings, dict):
         raise ValueError("Invalid reference peak height settings.")
     mode, height = settings.get("mode", "off"), settings.get("height")
-    if mode not in {"off", "manual", "auto"}:
+    if mode in {"quantile", "noise"}:
+        if mode == "quantile":
+            q = settings.get("quantile", .25)
+            if type(q) not in {int, float} or not 0 <= q <= 1:
+                raise ValueError("Reference intensity quantile must be between 0 and 1.")
+            return mode, float(q), {}
+        multiplier = settings.get("multiplier", 5.)
+        if type(multiplier) not in {int, float} or not isfinite(multiplier) or multiplier <= 0:
+            raise ValueError("Reference noise multiplier must be finite and positive.")
+        return mode, float(multiplier), {}
+    if mode not in {"off", "manual"}:
         raise ValueError("Invalid reference peak height mode.")
     if mode == "off":
-        return mode, None, {}, [], []
+        return mode, None, {}
     if height is not None and (type(height) not in {int, float} or not isfinite(height) or height < 0):
         raise ValueError("Minimum reference peak height must be finite and nonnegative.")
 
@@ -93,20 +140,7 @@ def reference_height_settings(settings):
             raise ValueError("Use distinct positive m/z values and nonnegative finite heights.")
         overrides[mass] = cutoff
 
-    blanks = [line.strip().strip('"') for line in settings.get("blank_files", "").splitlines() if line.strip()]
-    ranges = []
-    if mode == "auto":
-        for line in settings.get("background_minutes", "").splitlines():
-            if not line.strip():
-                continue
-            try:
-                start, stop = map(float, re.split(r"\s*[-–—,，]\s*", line.strip()))
-            except ValueError as error:
-                raise ValueError("Enter one background time interval per line, such as 0-0.8 minutes.") from error
-            if not (0 <= start < stop and isfinite(stop)):
-                raise ValueError("Background times must satisfy 0 ≤ start < end.")
-            ranges.append((start * 60, stop * 60))
-    return mode, height, overrides, blanks, ranges
+    return mode, height, overrides
 
 
 WORKFLOW_TEMPLATES = {
@@ -165,6 +199,9 @@ def workflow_template(template=DEFAULT_WORKFLOW_TEMPLATE):
 def _check_parameters(values, allowed):
     if not isinstance(values, dict) or values.keys() - set(allowed):
         raise ValueError("Unknown or invalid processing parameters.")
+    for name, lower in (("max_zero_fraction", 0), ("feature_enrichment_min", -1)):
+        if name in values and (type(values[name]) not in (int, float) or not lower <= values[name] <= 1):
+            raise ValueError(f"{name} must be a number between {lower} and 1.")
     for name in ("file_workers", "compute_threads"):
         if name in values and (type(values[name]) is not int or not 0 <= values[name] < 2**53):
             raise ValueError(f"{name} must be 0 (auto), 1 (serial), or a positive integer limit.")
@@ -183,6 +220,12 @@ def _move_legacy_feature_snr(graph, settings):
         old = settings.get(dst, {})
         if wire["port"] == "peaks" and kinds.get(src) == "denoise" and kinds.get(dst) == "quantify" and "feature_snr" in old:
             settings.setdefault(src, {}).setdefault("feature_snr", old.pop("feature_snr"))
+
+
+def _legacy_zero_filter(parameters, common):
+    # Saved methods with only a zero-fraction gate should reproduce their original feature set.
+    return ("max_zero_fraction" in parameters or "max_zero_fraction" in common) and (
+        "feature_enrichment_min" not in parameters and "feature_enrichment_min" not in common)
 
 
 def _reference_masses(value):
@@ -306,18 +349,22 @@ def read_workflow(graph, *, reference_mz=None):
     legacy_snr = any(node["kind"] == "quantify" and "feature_snr" in node.get("parameters", {}) for node in nodes.values())
     legacy_union = any(node["kind"] == "sum_file_spectra" and "merge_file_candidates" not in node.get("parameters", {})
                        for node in nodes.values()) and any(node["kind"] == "merge_mz" for node in nodes.values())
-    if refs or legacy_snr or legacy_union:
+    legacy_filters = [key for key, node in nodes.items() if node["kind"] == "quantify"
+                      and _legacy_zero_filter(node.get("parameters", {}), graph.get("parameters", {}))]
+    if refs or legacy_snr or legacy_union or legacy_filters:
         graph = deepcopy(graph)
         if legacy_union:
             _move_legacy_file_unions(graph)
         settings = {node["id"]: node.setdefault("parameters", {}) for node in graph["nodes"]}
         _move_legacy_feature_snr(graph, settings)
+        for key in legacy_filters:
+            settings[key]["feature_enrichment_min"] = -1.
         for node in list(graph["nodes"]):
             if masses := refs.get(node["id"]):
                 node["parameters"]["reference_mz"] = masses[0]
                 if len(masses) > 1:
                     _split_legacy_reference(graph, node, masses)
-    return graph
+    return upgrade_pulse_settings(graph)
 
 
 def execution_order(graph):
@@ -510,6 +557,7 @@ def resolve_node_settings(graph, defaults):
 def apply_parameters(graph, profile):
     if not isinstance(profile, dict) or profile.get("format") != "scmm-parameters" or profile.get("version") != 1:
         raise ValueError("Unsupported SCMeTA parameter file or version.")
+    profile = upgrade_pulse_settings(profile)
     common = profile.get("parameters", {})
     _check_parameters(common, COMMON_PARAMETERS)
     graph = deepcopy(graph)
@@ -540,6 +588,8 @@ def apply_parameters(graph, profile):
         current = node.get("parameters", {})
         overrides = explicit.get(key, {})
         inherited = {name: common[name] for name in NODE_TYPES[kind][3] if name in common}
+        if kind == "quantify" and _legacy_zero_filter(overrides, inherited):
+            inherited["feature_enrichment_min"] = -1.
         if kind == "cells" and reference_sources(graph, key) and "reference_mz" not in overrides:
             inherited.pop("reference_mz", None)
         values = {**current, **inherited, **overrides}

@@ -153,7 +153,8 @@ def test_empty_first_file_and_filtered_reference_survive_sparse_h5ad(tmp_path):
     assert eic_trace(p, p["reference_columns"]).tolist() == [2.] * 21
     assert "lockmass" not in data.uns
     # Check the sparse storage path with all (predominantly zero) columns retained.
-    data = CyESIData.load_from_file(path, mass_axis=(masses, None), max_zero_fraction=1., **OPTIONS)
+    data = CyESIData.load_from_file(path, mass_axis=(masses, None), max_zero_fraction=1.,
+                                   feature_enrichment_min=-1, **OPTIONS)
     p = CyESIData.read(data.save(tmp_path / "flat.h5ad")).uns["eic_preview"]
     assert sparse.isspmatrix_csc(p["intensity"])
     np.testing.assert_array_equal(eic_trace(p, p["reference_columns"]), np.full(21, 2))
@@ -226,7 +227,7 @@ page_data()
     app.checkbox(key=node_widget(app, "frames", "lockmass_enabled")).check().run()
     app.text_input(key=node_widget(app, "frames", "lockmass_positive_mz")).set_value("150").run()
     app.selectbox(key="workflow_selected").set_value("cells").run()
-    app.text_area(key=node_widget(app, "cells", "reference_mz")).set_value("200").run()
+    app.multiselect(key=node_widget(app, "cells", "reference_mz")).set_value(["200"]).run()
     app.selectbox(key="workflow_selected").set_value("output").run()
     app.checkbox(key=node_widget(app, "output", "create_qc")).uncheck().run()
     next(w for w in app.button if w.label == "开始峰提取").click().run()
@@ -248,11 +249,13 @@ page_preview()
     assert any("acquired.mzML" in text.value and "1 个细胞帧" in text.value for text in viewer.caption)
     chromatograms = next(tab for tab in viewer.tabs if tab.label == "TIC / EIC")
     cells = next(tab for tab in viewer.tabs if tab.label == "细胞提取预览")
-    assert chromatograms.button(key="processed_tic_export_open")
-    assert cells.button(key="processed_eic_ref:0_export_open")
-    viewer.radio(key="processed_chrom_type").set_value("EIC").run()
-    assert viewer.button(key="processed_chrom_ref:0_export_open")
+    assert chromatograms.button(key="processed_chrom_ref:0_export_open")
+    assert not cells.get("plotly_chart")
     viewer.radio(key="processed_chrom_type").set_value("TIC").run()
+    assert viewer.button(key="processed_tic_export_open")
+    viewer.session_state["preview_view"] = "细胞提取预览"
+    viewer.run()
+    assert viewer.button(key="processed_eic_ref:0_export_open")
     viewer.selectbox(key="eic_var_key").set_value("compound").run()
     choices = next(w for w in viewer.multiselect if w.label == "示例 EIC 特征")
     assert any("Beta" in option for option in choices.options)
@@ -266,7 +269,8 @@ page_preview()
     viewer.session_state["preview_view"] = "Lockmass 质控"
     viewer.run()
     assert not viewer.exception and not viewer.error
-    for key in ("processed_eic_var:210.0", "lockmass_coverage", "lockmass_drift", "lockmass_error_distribution"):
+    assert not any(button.key == "processed_eic_var:210.0_export_open" for button in viewer.button)
+    for key in ("lockmass_coverage", "lockmass_drift", "lockmass_error_distribution"):
         assert viewer.button(key=f"{key}_export_open")
     assert viewer.selectbox(key="lockmass_report_file").options == [str(import_path)]
     viewer.session_state["ui_language"] = "en"

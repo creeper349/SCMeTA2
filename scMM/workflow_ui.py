@@ -11,8 +11,8 @@ from .ui_layout import section
 from .processing_graph import (
     CENTROID_PROFILE_DEFAULTS, DEFAULT_WORKFLOW_TEMPLATE, NODE_TYPES, PORT_LABELS, WORKFLOW_TEMPLATES,
     apply_parameters, config_json, execution_order,
-    format_mass_expression, mass_port_label, parameters_file, parse_mass_expression, read_workflow,
-    reference_height_settings, reference_sources, resolve_node_settings, workflow_template,
+    format_mass_expression, mass_port_label, parse_mass_expression, read_workflow,
+    reference_height_settings, reference_sources, resolve_node_settings, upgrade_pulse_settings, workflow_template,
 )
 
 
@@ -80,7 +80,8 @@ FIELDS = {
     "peak_distance": ("峰最小点距", "peak_distance", 3, (1, 1000)),
     "cell_threshold": ("Reference/基线阈值", "cell_threshold", 5., (0., 100000.)),
     "feature_snr": ("Feature SNR 阈值", "feature_snr", 3., (0., 1000.)),
-    "max_zero_fraction": ("特征最大零比例", "max_zero", .9, (0., 1.)),
+    "max_zero_fraction": ("特征最大零比例", "max_zero", .995, (0., 1.)),
+    "feature_enrichment_min": ("细胞增强分数 S 下限", "feature_enrichment_min", .1, (-1., 1.)),
     "baseline_window": ("基线滑窗", "baseline_window", 51, (3, 10001)),
     "noise_window": ("噪声滑窗", "noise_window", 51, (3, 10001)),
     "compute_threads": ("计算线程", "compute_threads", 0, (0, 2**53 - 1)),
@@ -90,6 +91,7 @@ FIELDS = {
     "reference_snr_threshold": ("参考离子最低 SNR", "reference_snr", None, (0., 1000.)),
     "reference_noise_floor": ("参考离子最小噪声", "reference_noise_floor", 1., (.000001, 1e12)),
     "frame_metadata": ("写入 obs 的帧元数据", "frame_metadata", ["rt"], ("rt", "ms_level", "native_id")),
+    "trim_half_height": ("按半峰高截取细胞帧", "trim_half_height", True),
     "exclude_ms2": ("排除 MS2 帧", "exclude_ms2", True),
     "create_qc": ("生成 QC PDF", "create_qc", True),
     "extraction_method": ("EIC 提取方法", "extraction_method", "centroid", {
@@ -144,6 +146,46 @@ def _text(value):
     return ", ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
 
 
+REFERENCE_PRESETS = {
+    "PC 36:8": 774.506832,
+    "PC 34:2": 758.569432,
+    "PC 34:1": 760.585082,
+    "DGTS 34:3": 734.592930,
+    "叶绿素 a": 893.542590,
+}
+
+
+def reference_input(st, key, value, *, single=False, label="参考离子 m/z", help_text=None):
+    """Use one editable choice field and store only m/z values in the workflow."""
+    from .workflows import parse_reference_mz
+
+    names = {mz: f"{tr(name)} · {mz:.6f}" for name, mz in REFERENCE_PRESETS.items()}
+    current = parse_reference_mz(_text(value)) if _text(value).strip() else []
+    default = [names.get(mz, str(mz)) for mz in current]
+    options = list(dict.fromkeys([*names.values(), *default]))
+    help_text = tr("选择 [M+H]⁺ 预设，或输入 m/z 后点击下拉列表中的新增项。") + (" " + tr(help_text) if help_text else "")
+    by_mass = {f"{mz:.6f}": title for mz, title in names.items()}
+
+    def display(item):
+        return by_mass.get(item.rsplit(" · ", 1)[-1], item) if " · " in item else item
+
+    kwargs = dict(key=key, accept_new_options=True, format_func=display,
+                  placeholder=tr("选择预设或输入 m/z"), help=help_text)
+    if single:
+        choice = st.selectbox(label, options, index=options.index(default[0]), **kwargs)
+        selected = [choice] if choice else []
+    else:
+        selected = st.multiselect(label, options, default=default, **kwargs)
+    try:
+        masses = [mz for item in selected for mz in parse_reference_mz(item.rsplit(" · ", 1)[-1])]
+        if single and len(masses) != 1:
+            raise ValueError
+    except ValueError:
+        st.error("请为每个参考离子输入一个有效的 m/z。")
+        st.stop()
+    return masses[0] if single else _text(list(dict.fromkeys(masses)))
+
+
 def _field(st, name, value, key, parameter, *, on_change=None, disabled=False, fields=FIELDS):
     label, id_, fallback, *options = fields[name]
     custom_help = {
@@ -161,8 +203,7 @@ def _field(st, name, value, key, parameter, *, on_change=None, disabled=False, f
         choices = list(options[0])
         return st.selectbox(label, choices, index=choices.index(value), format_func=options[0].get, **shared)
     if name == "reference_mz" and fields is FIELDS:
-        return st.text_area(label, value=_text(value), height=85,
-                            placeholder="893.5417, 874.7863", **shared)
+        return reference_input(st, key, value, label=label, help_text=help_text)
     if name == "overlap_interference_mz":
         return st.text_input(label, value=value, placeholder="760.63157, 760.67395", **shared).strip()
     if name == "reference_snr_threshold":
@@ -176,13 +217,16 @@ def _field(st, name, value, key, parameter, *, on_change=None, disabled=False, f
         kwargs.update(step=FIT_STEPS.get(name, .01), format="%.6g")
     if name in {"feature_snr", "reference_noise_floor"}:
         kwargs["format"] = "%.6g"
+    if name in {"max_zero_fraction", "feature_enrichment_min"}:
+        kwargs.update(format="%.4f", step=.001 if name == "max_zero_fraction" else .01)
     value = st.number_input(label, lower, upper, type(fallback)(0 if value is None else value),
                             **shared, **kwargs)
     return None if name == "prominence_ratio" and value == 0 else value
 
 
 def _load_config(data, graph):
-    doc = json.loads(data.decode("utf-8-sig"))
+    original = json.loads(data.decode("utf-8-sig"))
+    doc = upgrade_pulse_settings(original)
     if doc.get("format") == "scmm-parameters":
         entries = doc.get("nodes", {})
         changed_graph, values, changed, skipped = apply_parameters(graph, doc)
@@ -193,7 +237,11 @@ def _load_config(data, graph):
     _validate_settings(values)
     for node in updated["nodes"]:
         _validate_settings(node.get("parameters", {}))
-    return result
+        if "auto_acquisition" in node:
+            names = node["auto_acquisition"]
+            if not isinstance(names, list) or not all(name in ACQUISITION for name in names):
+                raise ValueError("Invalid automatic acquisition fields.")
+    return (*result, doc is not original)
 
 
 def _validate_settings(values, fields=FIELDS):
@@ -308,17 +356,7 @@ def _node_preview(st, result, node):
     if "source" in preview:
         st.caption(preview["source"])
     if reports := preview.get("reference_height_qc"):
-        sources = {"manual": "手动", "blank": "空白文件", "interval": "背景时间段", "fallback": "手动回退"}
-        rows = []
-        for report in reports.values():
-            for entry in report["references"].values():
-                source_details = {"blank": report.get("blanks", ""), "interval": report.get("background_minutes", "")}
-                rows.append({tr("文件"): Path(report["path"]).name, "m/z": entry["mz"],
-                             tr("最低参考峰高"): entry["minimum"], tr("阈值来源"): tr(sources[entry["source"]]),
-                             tr("校准文件或时间段"): source_details.get(entry["source"], ""),
-                             tr("空白脉冲数"): entry["blank_pulses"], tr("时间段脉冲数"): entry["interval_pulses"],
-                             tr("应用前确认数"): report["before"], tr("应用后确认数"): report["after"]})
-        st.dataframe(rows, hide_index=True)
+        _reference_height_report(st, reports)
     if "curves" in preview:
         fig = go.Figure()
         for curve in preview["curves"].values():
@@ -330,48 +368,82 @@ def _node_preview(st, result, node):
                             marker={"symbol": "line-ns-open", "size": 11})
         fig.update_layout(xaxis_title="RT (min)", yaxis_title=tr("强度"))
     elif "intensity" in preview:
-        fig = go.Figure(go.Scattergl(x=preview["mz"], y=preview["intensity"], mode="lines"))
-        fig.update_layout(xaxis_title="m/z", yaxis_title=tr("强度"))
+        from .plot.cell_spectrum import label_spectrum
+        fig = go.Figure(go.Scattergl(x=preview["mz"], y=preview["intensity"], mode="lines",
+                                     line=dict(color="#14181D", width=1.1),
+                                     hovertemplate="m/z %{x:.6f}<br>%{y:.6g}<extra></extra>"))
+        fig.update_yaxes(title_text=tr("强度"))
+        label_spectrum(fig, preview["mz"], preview["intensity"], width=360, height=145, limit=4)
     else:
         st.metric("m/z 数量", preview["count"])
         st.dataframe({"m/z": preview["mz"]}, height=170)
         return
     fig.update_layout(height=240, margin={"l": 12, "r": 12, "t": 8, "b": 12})
-    st.plotly_chart(fig, key=f"workflow_preview_{node['id']}")
+    style = dict(theme=None, config={"scrollZoom": True, "displaylogo": False}) if "intensity" in preview else {}
+    st.plotly_chart(fig, key=f"workflow_preview_{node['id']}", **style)
 
 
-def _reference_height_controls(st, settings, key):
+def _reference_height_report(st, reports):
+    sources = {"manual": "手动", "quantile": "非零 EIC 分位数", "noise": "仪器噪声倍数", "off": "关闭（无噪声数据）"}
+    rows = []
+    for report in reports.values():
+        for entry in report["references"].values():
+            source = entry["source"]
+            row = {tr("文件"): Path(report["path"]).name, "m/z": entry["mz"],
+                   tr("阈值来源"): tr(sources.get(source, source)), tr("应用前确认数"): report["before"],
+                   tr("应用后确认数"): report["after"]}
+            if source == "noise":
+                row[tr("阈值中位数")] = entry["minimum"]
+                row[tr("阈值下限")] = entry["minimum_low"]
+                row[tr("阈值上限")] = entry["minimum_high"]
+            elif source != "off":
+                row[tr("最低参考峰高")] = entry["minimum"]
+            if "positive_frames" in entry:
+                row[tr("非零参考帧数")] = entry["positive_frames"]
+            if "quantile" in entry:
+                row[tr("分位数（%）")] = 100 * entry["quantile"]
+            if "multiplier" in entry:
+                row[tr("噪声倍数")] = entry["multiplier"]
+                row[tr("缺少噪声的非零参考帧数")] = entry["missing_frames"]
+            rows.append(row)
+    st.dataframe(rows, hide_index=True)
+
+
+def _reference_height_controls(st, settings, key, parameter=None):
+    if parameter is None:
+        from .webapp import _parameter as parameter
+
     settings = dict(settings or {})
-    modes = {"off": "关闭", "manual": "手动", "auto": "自适应"}
-    mode = st.selectbox("最低参考峰高模式", list(modes), index=list(modes).index(settings.get("mode", "off")),
-                        format_func=lambda value: tr(modes[value]), key=f"{key}_height_mode",
-                        help=tr("对参考离子的扣基线峰顶强度设置绝对门槛，与参考/基线比值和参考 SNR 一起判定。"))
-    if mode == "off" and not settings:
-        return None
-    settings["mode"] = mode
+    modes = {"off": "关闭", "manual": "手动赋值", "quantile": "非零 EIC 分位数", "noise": "仪器噪声倍数"}
+    select, value = st.columns(2)
+    mode = select.selectbox("细胞脉冲最低强度", list(modes), index=list(modes).index(settings.get("mode", "off")),
+                            format_func=lambda name: tr(modes[name]), key=f"{key}_height_mode",
+                            help=tr("按参考离子扣除基线后的峰顶强度筛选。关闭时保留所有通过比值和 SNR 阈值的脉冲。"))
     if mode == "off":
-        return settings
-    settings["height"] = st.number_input("最低参考峰高" if mode == "manual" else "自适应的回退峰高",
-        min_value=0., value=settings.get("height"), format="%.8g", key=f"{key}_height",
-        help=tr("一般值适用于没有单独指定峰高的参考离子。"))
-    settings["overrides"] = st.text_area("按 m/z 单独设置峰高（可选）", value=settings.get("overrides", ""),
-        placeholder="760.5835 = 150000", key=f"{key}_height_overrides",
-        help=tr("每行一组 m/z = 峰高。自适应模式下，此处数值用于对应离子的手动回退。"))
-    if mode == "auto":
-        def choose_blanks():
-            from .file.dialogs import choose_local_path
-
-            paths = choose_local_path(filetypes=[("MS files", "*.raw *.mzML *.mzXML")], multiple=True)
-            if paths:
-                st.session_state[f"{key}_height_blank"] = "\n".join(paths)
-
-        st.button("选择空白质谱文件", key=f"{key}_height_browse", on_click=choose_blanks)
-        settings["blank_files"] = st.text_area("空白质谱文件", value=settings.get("blank_files", ""),
-                                                key=f"{key}_height_blank")
-        settings["background_minutes"] = st.text_area("样本背景时间段（分钟）",
-            value=settings.get("background_minutes", ""), placeholder="0-0.8\n18.5-19.5", key=f"{key}_height_intervals",
-            help=tr("每行填写一个已知无细胞的时间段。空白样本不足时，按每个质谱文件分别估计。"))
-        st.caption("每条参考 EIC 从至少 200 个背景正脉冲估计第 99 百分位数。背景不足时使用手动回退。")
+        return None
+    if mode == "quantile":
+        default, help_text = parameter("data.reference_height_quantile", 25.,
+                                       "每个文件、每个参考离子分别计算非零 EIC 强度的指定百分位数。")
+        percentile = value.number_input("分位数（%）", min_value=0., max_value=100.,
+            value=100 * settings["quantile"] if "quantile" in settings else float(default),
+            step=1., format="%.8g", key=f"{key}_height_quantile", help=tr(help_text))
+        return {"mode": mode, "quantile": percentile / 100}
+    if mode == "noise":
+        default, help_text = parameter("data.reference_height_multiplier", 5.,
+                                       "使用峰顶帧在参考 m/z 处的仪器噪声乘以设定倍数，作为该脉冲的最低强度。")
+        initial = float(settings.get("multiplier", default))
+        multiplier = value.number_input("噪声倍数", min_value=min(1e-6, initial),
+            value=initial, step=0.5, format="%.8g",
+            key=f"{key}_height_multiplier", help=tr(help_text))
+        st.caption("缺少噪声数据时，自动关闭相应的最低强度限制，仍按比值和 SNR 判定。")
+        return {"mode": mode, "multiplier": multiplier}
+    height = value.number_input("最低参考峰高",
+        min_value=0., value=float(settings["height"]) if settings.get("height") is not None else None,
+        format="%.8g", key=f"{key}_height", help=tr("一般值适用于没有单独指定峰高的参考离子。"))
+    overrides = st.text_area("按 m/z 单独设置峰高（可选）", value=settings.get("overrides", ""),
+        placeholder="760.5851 = 150000", key=f"{key}_height_overrides",
+        help=tr("每行一组 m/z = 峰高。"))
+    settings = {"mode": mode, "height": height, "overrides": overrides}
     try:
         reference_height_settings(settings)
     except ValueError as error:
@@ -508,8 +580,9 @@ def _parallel_controls(st, settings, key, parameter, *, single):
                 None, "实际线程数取决于可用 CPU、内存和任务量。")
 
 
-def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
-    state = st.session_state
+def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None, draft=None):
+    state = st.session_state if draft is None else draft
+    prefix = "" if draft is None else "trial_"
     nodes = {node["id"]: node for node in graph["nodes"]}
     if not nodes:
         st.info("添加节点后可在这里编辑参数。")
@@ -518,14 +591,18 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
     names = {id_: special.get(id_, NODE_TYPES[node["kind"]][0]) for id_, node in nodes.items()}
     duplicates = list(names.values())
     toolbar = st.container(horizontal=True, vertical_alignment="bottom")
-    selected = toolbar.selectbox("选中节点", options=list(nodes), key="workflow_selected",
+    selected = toolbar.selectbox("选中节点", options=list(nodes), key=prefix+"workflow_selected",
                                 format_func=lambda id_: tr(names[id_]) + (f" · {list(nodes).index(id_) + 1}"
                                                                           if duplicates.count(names[id_]) > 1 else ""))
     node = nodes[selected]
-    if toolbar.button("删除节点", key=f"workflow_delete_{selected}"):
+    if draft is not None:
+        draft.workflow_selected = selected
+    if toolbar.button("删除节点", key=f"{prefix}workflow_delete_{selected}"):
         graph["nodes"] = [item for item in graph["nodes"] if item["id"] != selected]
         graph["connections"] = [wire for wire in graph["connections"] if selected not in (wire["source"], wire["target"])]
         state.workflow_assets.pop(selected, None)
+        if draft is not None:
+            draft.pop("workflow_selected", None)
         state.workflow_revision += 1
         st.rerun()
 
@@ -533,7 +610,7 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
                       key=f"workflow_parameters_{selected}", autoscroll=False):
         if node["kind"] in {"import_spectrum", "import_mz"}:
             label = "选择叠加谱文件" if node["kind"] == "import_spectrum" else "选择 m/z 清单文件"
-            upload = st.file_uploader(label, type=["csv", "tsv", "txt"], key=f"workflow_asset_{state.workflow_generation}_{selected}")
+            upload = st.file_uploader(label, type=["csv", "tsv", "txt"], key=f"{prefix}workflow_asset_{state.workflow_generation}_{selected}")
             if upload is not None:
                 state.workflow_assets[selected] = (upload.name, upload.getvalue())
             if selected in state.workflow_assets:
@@ -544,7 +621,7 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
                     st.rerun()
 
         original = node["parameters"]
-        key = f"workflow_node_{state.workflow_generation}_{selected}"
+        key = f"{prefix}workflow_node_{state.workflow_generation}_{selected}"
         fields = [name for name in NODE_TYPES[node["kind"]][3]
                   if name not in {"lockmass", "centroid_profile", "files", "reference_height"}]
         if "compute_threads" in fields:
@@ -556,7 +633,7 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
                 fields.remove("denoise_execution")
         if node["kind"] == "frames" and st.button("使用文件的采集参数", key=f"{key}_reset_acquisition"):
             original.update(acquired)
-            state.setdefault("workflow_auto_acquisition", {})[selected] = set(ACQUISITION)
+            state.setdefault("workflow_auto_acquisition", {}).pop(selected, None)
             state.workflow_generation += 1
             st.rerun()
         if node["kind"] == "target_merge":
@@ -595,7 +672,7 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
             st.caption(tr("参考 m/z 来自已连接的参考离子节点：{0}").format(
                 _text([source["parameters"]["reference_mz"] for source in sources])))
             if st.button("前往参考 m/z 节点", key=f"{key}_edit_reference",
-                         on_click=lambda: state.update(workflow_selected=sources[0]["id"])):
+                         on_click=lambda: st.session_state.update({prefix+"workflow_selected": sources[0]["id"]})):
                 st.rerun()
         columns = st.columns(2) if len(fields) > 1 else [st]
         for i, name in enumerate(fields):
@@ -603,7 +680,8 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
             callback = None
             if node["kind"] == "frames" and name in ACQUISITION:
                 def mark_manual(name=name):
-                    state.setdefault("workflow_auto_acquisition", {}).setdefault(selected, set(ACQUISITION)).discard(name)
+                    auto = state.setdefault("workflow_auto_acquisition", {})
+                    auto.setdefault(selected, dict.fromkeys(ACQUISITION)).pop(name, None)
                 callback = mark_manual
             column = columns[i % len(columns)]
             if node["kind"] == "sum_file_spectra" and name == "feature_merge_ppm":
@@ -612,8 +690,7 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
                     help="提取 EIC 前，将容差内的候选 m/z 合并为一个目标。独立定量后的特征对齐容差在输出节点设置。")
                 continue
             if name == "reference_mz" and node["kind"] == "reference_mz":
-                original[name] = column.number_input("参考离子 m/z", min_value=0.000001,
-                                                     value=float(original[name]), format="%.10g", key=widget_key)
+                original[name] = reference_input(column, widget_key, original[name], single=True)
                 continue
             original[name] = _field(column, name, original[name], widget_key, parameter, on_change=callback)
             if name == "reference_mz":
@@ -652,48 +729,64 @@ def _inspector(st, graph, acquired, parameter, paths, *, batch, snapshot=None):
             _centroid_controls(st, original["centroid_profile"], key, parameter)
 
         if node["kind"] == "cells":
-            original["reference_height"] = _reference_height_controls(st, original.get("reference_height"), key)
-        _node_preview(st, state.data, node)
+            original["reference_height"] = _reference_height_controls(st, original.get("reference_height"), key, parameter)
+        if draft is None:
+            _node_preview(st, state.data, node)
 
 
 def _reusable_workflow(graph, auto_acquisition):
+    """Keep the saved values and identify the fields that follow the input file."""
     method = deepcopy(graph)
     for node in method["nodes"]:
         if node["kind"] == "frames":
-            for name in auto_acquisition.get(node["id"], ACQUISITION):
-                node["parameters"].pop(name, None)
+            node["auto_acquisition"] = sorted(auto_acquisition.get(node["id"], ACQUISITION))
     return method
 
 
+def _refresh_acquisition(graph, state, acquired):
+    detected = state.get("processing_acquisition", {})
+    automatic = state.get("workflow_auto_acquisition", {})
+    for node in graph["nodes"]:
+        if node["kind"] == "frames":
+            fields = automatic.get(node["id"], dict.fromkeys(ACQUISITION))
+            for name, saved in fields.items():
+                node["parameters"][name] = acquired[name] if name in detected or saved is None else saved
+
+
 def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defaults,
-                               default_template=DEFAULT_WORKFLOW_TEMPLATE, snapshot=None):
-    state = st.session_state
+                               default_template=DEFAULT_WORKFLOW_TEMPLATE, snapshot=None, draft=None):
+    state = st.session_state if draft is None else draft
+    prefix = "" if draft is None else "trial_"
+    selected_key = prefix + "workflow_selected"
     for key, value in {"workflow_graph": workflow_template(default_template), "workflow_generation": 0, "workflow_revision": 0,
                        "workflow_assets": {}}.items():
         state.setdefault(key, value)
     defaults = _read_defaults(parameter)
     previous_signature = state.get("processing_acquisition_signature")
-    if snapshot is None:
-        acquisition_defaults(st, paths, "processing", ACQUISITION)
-    else:
-        acquisition_defaults(st, paths, "processing", ACQUISITION, snapshot=snapshot)
+    acquisition_defaults(st, paths, prefix+"processing", ACQUISITION,
+                         **({"snapshot": snapshot} if snapshot is not None else {}))
+    if draft is not None:
+        for field in ("acquisition", "acquisition_signature", *ACQUISITION):
+            draft["processing_"+field] = st.session_state["trial_processing_"+field]
+        if selected_key not in st.session_state and draft.get("workflow_selected"):
+            st.session_state[selected_key] = draft.workflow_selected
+    if selected_key in st.session_state and st.session_state[selected_key] not in {n["id"] for n in state.workflow_graph["nodes"]}:
+        st.session_state.pop(selected_key)
     acquisition_changed = previous_signature != state.get("processing_acquisition_signature")
     acquired = {name: state[f"processing_{name}"] for name in ACQUISITION}
     defaults.update(acquired)
     graph = resolve_node_settings(state.workflow_graph, defaults)
     if acquisition_changed:
-        for node in graph["nodes"]:
-            if node["kind"] == "frames":
-                node["parameters"].update({name: acquired[name] for name in ACQUISITION if name in state.get("workflow_auto_acquisition", {}).get(node["id"], ACQUISITION)})
+        _refresh_acquisition(graph, state, acquired)
         state.workflow_acquisition_revision = state.get("workflow_acquisition_revision", 0) + 1
     state.workflow_graph = graph
 
-    heading, name_column, save_method, save_params = st.columns([1.2, 3, 1, 1], vertical_alignment="center")
+    heading, name_column, save_method = st.columns([1.2, 4, 1], vertical_alignment="center")
     heading.subheader("处理流程", anchor=False)
-    name_key = f"workflow_name_{state.workflow_generation}"
+    name_key = f"{prefix}workflow_name_{state.workflow_generation}"
 
     def rename():
-        state.workflow_graph = {**state.workflow_graph, "name": state[name_key].strip() or "SCMeTA"}
+        state.workflow_graph = {**state.workflow_graph, "name": st.session_state[name_key].strip() or "SCMeTA"}
 
     name_column.text_input("流程名称", value=tr(graph["name"]), key=name_key, on_change=rename)
     editor = st.container(key="workflow_editor")
@@ -701,7 +794,7 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
         presets, apply, upload, load = st.columns([2.5, 1, 3, 1], vertical_alignment="center")
         templates = list(WORKFLOW_TEMPLATES)
         template = presets.selectbox("内置流程", options=templates, index=templates.index(default_template),
-                                format_func=WORKFLOW_TEMPLATES.get, key="workflow_template_choice")
+                                format_func=WORKFLOW_TEMPLATES.get, key=prefix+"workflow_template_choice")
         if apply.button("应用模板", key="workflow_apply_template"):
             state.workflow_graph = workflow_template(template)
             state.workflow_generation += 1
@@ -709,35 +802,50 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
             state.workflow_assets = {}
             state.workflow_auto_acquisition = {}
             state.pop("workflow_selected", None)
+            st.session_state.pop(selected_key, None)
             st.rerun()
-        uploaded = upload.file_uploader("加载流程或参数文件", type=["json"], key="workflow_upload_config")
-        if load.button("加载配置", disabled=uploaded is None, key="workflow_load_config"):
+        uploaded = upload.file_uploader("流程文件", type=["json"], key=prefix+"workflow_upload_config",
+                                        help="加载流程图和所有节点参数。也可导入旧版参数文件，更新当前流程中的对应节点。")
+        if load.button("加载流程", disabled=uploaded is None, key="workflow_load_config"):
             try:
-                loaded, values, summary, replace, entries = _load_config(uploaded.getvalue(), graph)
+                loaded, values, summary, replace, entries, upgraded = _load_config(uploaded.getvalue(), graph)
+                if draft is not None and "optimization_controls" in loaded:
+                    from .trial_ions import restore_ions
+                    restore_ions(draft, loaded.pop("optimization_controls"))
             except (ValueError, TypeError, AttributeError, KeyError) as exc:
                 st.error(str(exc))
             else:
-                state.workflow_graph = resolve_node_settings(loaded, defaults)
+                if replace:
+                    state.workflow_auto_acquisition = {}
+                auto = state.setdefault("workflow_auto_acquisition", {})
                 for node in loaded["nodes"]:
                     if node["kind"] == "frames":
-                        auto = state.setdefault("workflow_auto_acquisition", {})
                         if replace:
-                            auto[node["id"]] = set(ACQUISITION) - set(node["parameters"]) - set(values)
+                            settings = {**values, **node.get("parameters", {})}
+                            names = node.pop("auto_acquisition", ACQUISITION.keys() - settings.keys())
+                            auto[node["id"]] = {name: settings.get(name) for name in names}
                         else:
                             node_profile = entries.get(node["id"], {})
-                            auto.setdefault(node["id"], set(ACQUISITION)).difference_update(set(values) | set(node_profile.get("parameters", {})))
+                            fields = auto.setdefault(node["id"], dict.fromkeys(ACQUISITION))
+                            for name in values.keys() | node_profile.get("parameters", {}).keys():
+                                fields.pop(name, None)
+                state.workflow_graph = resolve_node_settings(loaded, defaults)
                 if replace:
+                    _refresh_acquisition(state.workflow_graph, state, acquired)
                     state.workflow_assets = {}
                     state.pop("workflow_selected", None)
+                    st.session_state.pop(selected_key, None)
                 state.workflow_generation += 1
                 state.workflow_revision += 1
-                state.workflow_load_summary = summary
+                state.workflow_load_summary = summary, upgraded
                 st.rerun()
 
     if "workflow_load_summary" in state:
-        summary = state.pop("workflow_load_summary")
+        summary, upgraded = state.pop("workflow_load_summary")
+        if upgraded:
+            st.warning(tr("旧版最低强度设置已更新。沿用原有的手动回退值或逐离子阈值，未指定强度的离子仅按比值和 SNR 判定。"))
         if summary is None:
-            st.success("已加载处理流程。")
+            st.success("已加载流程和节点参数。")
         else:
             changed, skipped = summary
             st.success(tr("已加载参数，更新 {0} 个节点。").format(len(changed)))
@@ -758,15 +866,15 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
                 settings["reference_mz"] = parse_reference_mz(_text(defaults["reference_mz"]))[0]
             graph["nodes"].append({"id": id_, "kind": kind, "parameters": settings,
                                    "x": 30 + 24 * (len(graph["nodes"]) % 6), "y": 45 + 18 * (len(graph["nodes"]) % 6)})
-            state.workflow_selected = id_
+            st.session_state[selected_key] = id_
             state.workflow_revision += 1
             st.rerun()
 
         node_ids = [node["id"] for node in graph["nodes"]]
-        selected = state.get("workflow_selected")
+        selected = st.session_state.get(selected_key)
         if selected not in node_ids:
             selected = node_ids[0] if node_ids else None
-        events = _canvas(graph, revision=state.workflow_revision, selected=selected, result=state.data)
+        events = _canvas(graph, revision=state.workflow_revision, selected=selected, result=state.get("data"))
         if events and events.get("nonce") != state.get("workflow_event"):
             state.workflow_event = events["nonce"]
             if events.get("revision") == state.workflow_revision:
@@ -777,12 +885,13 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
                 else:
                     state.workflow_graph = updated
                     if selected:
-                        state.workflow_selected = selected
+                        st.session_state[selected_key] = selected
                     state.workflow_revision += 1
                     st.rerun()
 
     with inspector_column:
-        _inspector(st, graph, acquired, parameter, paths, batch=batch, snapshot=snapshot)
+        _inspector(st, graph, acquired, parameter, paths, batch=batch,
+                   snapshot=snapshot if draft is None else None, draft=draft)
     try:
         plan = execution_order(graph)
     except ValueError as exc:
@@ -793,8 +902,11 @@ def render_processing_workflow(st, paths, *, batch, parameter, acquisition_defau
             st.caption("批量处理时，导入的叠加谱或 m/z 清单由各文件共用。")
 
     method = _reusable_workflow(graph, state.get("workflow_auto_acquisition", {}))
-    save_method.download_button("保存流程", config_json(method), "method.SCMeTA-workflow.json", "application/json", key="workflow_save")
-    save_params.download_button("保存参数", config_json(parameters_file(graph, {})), "method.SCMeTA-params.json", "application/json", key="workflow_save_params")
+    if draft is not None:
+        from .trial_ions import ion_snapshot
+        method["optimization_controls"] = ion_snapshot(draft)
+    save_method.download_button("保存流程", config_json(method), "method.SCMeTA-workflow.json", "application/json",
+                                key=prefix+"workflow_save", help="将流程图和所有节点参数保存到同一个 JSON 文件。")
     references = [node["parameters"]["reference_mz"] for node in graph["nodes"] if node["kind"] == "reference_mz"]
     state.extraction_reference = (_text(references) if references else
                                   next((_text(node["parameters"]["reference_mz"]) for node in graph["nodes"]

@@ -11,12 +11,12 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 
-PAGE_IDS = ("data", "preview", "preprocess", "discovery", "analysis", "annotation", "results", "terminal")
+PAGE_IDS = ("preview", "data", "preprocess", "discovery", "analysis", "annotation", "results", "terminal")
 SECTION_IDS = dict.fromkeys(PAGE_IDS)
 SECTION_IDS.update(discovery=("reduction", "clustering", "trajectory", "embedding", "evaluation"),
                    analysis=("differential", "enrichment", "wgcna", "network", "supervised", "trends"),
                    data=("extraction",),
-                   preview=("chromatogram", "spectrum", "cells", "processed"),
+                   preview=("chromatogram", "spectrum", "cells", "processed", "lockmass"),
                    preprocess=("normalize", "impute", "batch", "cell_filters", "feature_filters", "quality"),
                    annotation=("isotopes", "ms1", "msms", "summary", "manual"),
                    results=("table", "export"))

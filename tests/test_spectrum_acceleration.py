@@ -154,7 +154,7 @@ def test_outdated_extension_keeps_package_usable_but_cannot_start_gui_extraction
 
 def test_backend_environment_and_explicit_override(monkeypatch):
     class CurrentKernels:
-        legacy_max = object()
+        legacy_max = pulse_boundaries = object()
 
         class ScanBatch:
             eic = prepare_sum = add_tile = object()

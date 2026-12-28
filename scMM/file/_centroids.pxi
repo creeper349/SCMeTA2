@@ -24,6 +24,23 @@ cdef Py_ssize_t _centroid_boundary(const double* y, Py_ssize_t first, Py_ssize_t
     return best + 1
 
 
+def pulse_boundaries(const double[::1] score, const Py_ssize_t[::1] left,
+                     const Py_ssize_t[::1] right):
+    """Exclusive stops between pairs of reference EIC maxima in the same run."""
+    cdef Py_ssize_t i, n = left.shape[0]
+    if right.shape[0] != n:
+        raise ValueError("Each left peak needs a right peak")
+    result = np.empty(n, dtype=np.intp)
+    cdef Py_ssize_t[::1] cuts = result
+    with nogil:
+        for i in range(n):
+            if left[i] < 0 or right[i] >= score.shape[0] or left[i] >= right[i] or right[i] - left[i] < 2:
+                with gil:
+                    raise ValueError("Expected two peaks separated by at least one sample")
+            cuts[i] = _centroid_boundary(&score[0], left[i], right[i])
+    return result
+
+
 cdef double _centroid_sum(const double* y, const double* mz, Py_ssize_t start,
                           Py_ssize_t end, Py_ssize_t block) noexcept nogil:
     # Match contiguous float64 np.sum for both y and mz*y without allocating

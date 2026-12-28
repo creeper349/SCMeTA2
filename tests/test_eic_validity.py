@@ -11,7 +11,7 @@ from scMM.file.data import CyESIData
 from scMM.file.profile import orbitrap_fwhm_at_mz
 from scMM.overlap_settings import FIT_DEFAULTS
 from scMM.processing_graph import OVERLAP_DEFAULTS
-from scMM.util.peak import background_pulse_heights, detect_cell_windows, find_cell_peaks
+from scMM.util.peak import detect_cell_windows, find_cell_peaks
 from scMM.webapp import _preview_workflow_eic
 
 
@@ -51,7 +51,7 @@ def test_missing_frames_do_not_poison_other_windows_or_count_as_zero(workers):
     np.testing.assert_allclose(ordinary["zero_fraction"], [0., 2 / 3, 1.])
 
 
-def test_reference_windows_and_blank_ignore_unresolved_signals():
+def test_reference_windows_ignore_unresolved_signals():
     frame = traces()
     union = detect_cell_windows(frame, [200., 201.], baseline_window=9, noise_window=11)
     np.testing.assert_array_equal(union["reference_confirmed"], [True] * 3)
@@ -59,12 +59,10 @@ def test_reference_windows_and_blank_ignore_unresolved_signals():
     assert np.isfinite(union["reference_ratio"]).all()
     both = detect_cell_windows(frame, [200., 201.], reference_mode="intersection",
                                baseline_window=9, noise_window=11)
-    assert both["window_ranges"] == [(8, 9)]
+    assert both["window_ranges"] == [(8, 8)]
+    np.testing.assert_array_equal(np.flatnonzero(both["noise_exclusion_mask"]), [8, 9])
     empty = detect_cell_windows(frame, [202.], baseline_window=9)
     assert empty["window_ranges"] == []
-    heights = background_pulse_heights(frame.to_numpy(), 9)
-    np.testing.assert_allclose(heights[1], [2., 40.])
-    assert not heights[2].size
     obj = CyESIData._from_aligned_frames(
         frame, pd.DataFrame({"frame_id": np.arange(len(frame)) + 100}),
         reference_mz=[200., 201.], reference_mode="union", source_file="a.mzML",
@@ -93,7 +91,8 @@ def test_validity_survives_batch_and_h5ad(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(data_module, "load_single_file", lambda path, **kwargs: (str(path), {}))
     monkeypatch.setattr(data_module, "align_frame", align)
     options = dict(reference_mz=200., mass_axis=(np.array([200., 201., 202.]), None),
-                   log_memory=False, max_zero_fraction=1., overlap_settings=fit, **OPTIONS, **settings)
+                   log_memory=False, max_zero_fraction=1., feature_enrichment_min=-1,
+                   overlap_settings=fit, **OPTIONS, **settings)
     if mode == "single":
         data = CyESIData.load_from_file(paths[0], **options)
     elif mode == "shared":

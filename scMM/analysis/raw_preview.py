@@ -160,6 +160,9 @@ def spectrum_preview(path, scan_index=0, *, frame_id=None, msconvert_path=None):
         scan_index = min(max(0, int(scan_index)), count - 1)
         spectrum = spectra[scan_index]
         metadata["ms1_scan_index"] = scan_index
+    from scMM.file.profile import is_centroid_scan
+
+    metadata["centroided"] = is_centroid_scan(spectrum, metadata.get("resolution") or 35000.)
     mz, intensity = spectrum.get_peaks()
     frame = pd.DataFrame(
         {"mz": np.asarray(mz, dtype=float), "intensity": np.asarray(intensity, dtype=float)}

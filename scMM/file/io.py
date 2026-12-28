@@ -15,6 +15,7 @@ from .profile import (
     FrameProfiles, build_orbitrap_grid, is_centroid_scan, orbitrap_fwhm_at_mz, orbitrap_resolution_at_mz,
 )
 from ..util.parallel import batches, ordered_map, worker_count
+from ..util.peak import _valley_boundary
 
 def load_single_file(
     path: str,
@@ -231,16 +232,6 @@ def sum_spec(
     spec_out.setMetaValue("normalized", int(bool(normalize)))
 
     return spec_out
-
-def _valley_boundary(intensity, first, second):
-    between = intensity[first + 1:second]
-    minima = np.flatnonzero(between == between.min()) + first + 1
-    if len(minima) == 1:
-        return int(minima[0]) + 1
-    plateaus = np.split(minima, np.flatnonzero(np.diff(minima) > 1) + 1)
-    midpoints = np.asarray([(part[0] + part[-1]) // 2 for part in plateaus])
-    return int(midpoints[np.argmin(np.abs(midpoints - (first + second) / 2))]) + 1
-
 
 def _targeted_peak_positions(mz, intensity, peaks, intervals, resolution, window_factor):
     # With nonnegative heights, a weighted centroid cannot leave its sample

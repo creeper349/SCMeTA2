@@ -21,7 +21,7 @@ def test_duplicate_mz_metadata_follows_retained_column_positions(max_zero_fracti
         reference_mz=100.0, reference_mode="union", source_file="test.mzML",
         file_meta={}, dtype=np.float32, baseline_window=11, noise_window=15,
         cell_signal_threshold=2, feature_snr_threshold=5,
-        max_zero_fraction=max_zero_fraction, show_progress=False,
+        max_zero_fraction=max_zero_fraction, feature_enrichment_min=-1, show_progress=False,
     )
     assert data.shape == (2, count)
     np.testing.assert_allclose(data.var["mz"], masses[:count])

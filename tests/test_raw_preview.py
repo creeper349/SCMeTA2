@@ -78,7 +78,7 @@ _state(st)
 page_preview()
 """, default_timeout=30).run()
     app.text_input(key="preview_path").set_value(str(path)).run()
-    app.text_input(key="preview_references").set_value("100,200")
+    app.multiselect(key="preview_references").set_value(["100", "200"])
     next(button for button in app.button if button.label == "读取 TIC / EIC").click().run()
     assert not app.exception and not app.error
     for trace in ("tic", "eic_100", "eic_200"):
@@ -136,6 +136,8 @@ if st.session_state.data is None:
 page_preview()
 """, default_timeout=30).run()
     app.text_input(key="preview_path").set_value(str(first)).run()
+    app.session_state.preview_view = "MS1 质谱"
+    app.run()
     app.radio(key="preview_spectrum_mode").set_value("按细胞 ID").run()
     app.selectbox(key="preview_spectrum_cell").set_value("cell_b").run()
     next(button for button in app.button if button.label == "读取质谱").click().run()
@@ -246,4 +248,6 @@ if st.session_state.data is None:
 page_preview()
 """, default_timeout=30).run()
     assert not app.exception
+    app.session_state.preview_tic_sections = "读取与预览"
+    app.run()
     assert not app.checkbox(key="preview_exclude_ms2").value

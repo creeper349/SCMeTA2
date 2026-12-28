@@ -52,14 +52,45 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 ## Analysis workflow
 
+The workflow guides below describe the current [main branch](https://github.com/creeper349/SCMeTA2/tree/main). When updating an existing source installation, run `setup_scmm.cmd` again to refresh the native kernels before launching SCMeTA2.
+
+### 参数优化与结果查看
+
+以下说明对应 `main` 分支源码。软件启动时默认打开「数据导入与峰提取」。批量处理前，可先进入左侧第一栏「参数优化」。
+
+[参数优化实操指南](docs/parameter_optimization.md) · [对照离子清单与来源](docs/optimization_ions.md) · [细胞提取、特征筛选与谱图回看](docs/processing_controls.md)
+
+1. 在「流程试算」中点击「从文件处理复制」，或单独选择代表性文件和时间段。可运行至选定节点查看信号，也可以点击「完整试算」后比较参数。
+2. 在「对照离子」中选择[背景和细胞离子清单](docs/optimization_ions.md)，按采集极性和实际体系勾选目标。可以手动添加、批量粘贴或导入 CSV、TSV、XLSX，保存为个人默认清单。优化页保存的流程会一并记录对照库和匹配容差。
+3. 「试算质控」展示细胞数、每细胞检出特征数、全零细胞及 S 分布。选中明细行即可定位 EIC 与质谱图。点击 EIC 后可标记可信脉冲、弱脉冲或背景区间。
+4. 「参数比较」提供四种操作。点击图中的点、色块或表格行选择一组参数，点击「设为基准」可用这组结果衡量其它组合的变化。换文件、裁剪范围或流程后，先重新试算。
+5. 「变化明细」可复核增减的对照、候选特征和细胞。选定参数后可用「独立验证」逐文件验证。点击「应用此方案到文件处理」会先完整试算，成功后同步流程参数，保留正式任务的文件、裁剪范围和输出位置，支持撤销。回到「数据导入与峰提取」启动正式处理。
+
+| 想解决的问题 | 选择 | 操作 |
+|---|---|---|
+| 单独调整一个阈值会怎样？ | 单参数趋势 | 输入取值范围，例如 `0:1:0.025`。固定窗口时会提示对照命中数首次下降的临界值，可恢复默认扫描范围。 |
+| 两个阈值如何搭配？ | 双参数热图 | 选两项参数，点击色块查看该组合。 |
+| 哪些组合满足检出要求？ | 筛选三参数组合 | 分别给出特征信噪比、最大零值比例、S 下限的多个取值。计算全部组合后，设置背景命中数、细胞特征检出率或全零细胞比例要求，按行查看。 |
+| 换参考离子、节点顺序或提峰方式有什么影响？ | 比较两次完整试算 | 保存当前结果为 A，点击「调整参数并试算 B」，在相同文件和裁剪范围上完成第二次试算，查看参数、指标和细胞窗口变化。 |
+
+**背景误检率**为已确认细胞中检出的背景对照数除以可评估的背景对照数。分母只计筛选前匹配到候选峰且有 EIC 信号的对照，按实测峰去重，排除参考离子及与细胞对照重合的峰。无可评估对照时显示「—」。该比例仅反映所选对照的表现，建议结合空白样本或非脉冲时段核实背景身份。
+
+**对照集 FDP** 为检出的背景对照数除以检出的两类对照总数。「独立验证」在未参与调参的文件上估计对照集 FDR。ROC 和 PR 评价筛选前 S 对两类对照的区分能力。全部特征中未标记的部分另列数量。
+
+完成正式处理或加载 H5AD 后，在「数据导入与峰提取 → 结果查看」查看 TIC、EIC、MS1 质谱、细胞提取、叠加谱与候选特征和 Lockmass 质控。已保存的预览可直接回看，读取其他帧时可重新定位原始文件。
+
+### 细胞筛选与聚类评估
+
 在“按质谱文件赋予实验标签”中，可勾选参与后续分析的源文件。选择保存在 H5AD 中，重新应用全部文件即可恢复。
 在“降维、聚类与轨迹 → 聚类评估”中，先用“当前聚类诊断”查看各簇的细胞数、轮廓系数分布和重抽样恢复度。选择已知细胞类型等参考标签后，还可查看每个簇的类别组成，判断哪些类别容易混合或被拆开。
 
 “参数比较与建议”可在相同细胞上逐个试验聚类数、图分辨率或邻居数，以及 DBSCAN 的 `eps` 或 `min_samples`。例如，可固定邻居数，比较多个 Leiden 分辨率，再按最低细胞覆盖率与优先指标选值。页面显示与当前参数的差值和各指标的变化曲线。可将比较表下载为 CSV，也可把任一候选的细胞标签写入新的 `obs` 列。
 
+### 数据导入与峰提取
+
 数据导入默认使用「先找细胞，再提特征」。该流程先用参考离子 EIC 定位细胞，再叠加通过判定的细胞帧、提取候选 m/z 并定量。可从「模板与方法文件」切换内置流程，也可在流程图中添加节点和连线。预设 EIC 节点默认使用「每个目标取最近质心」，并启用「复用原始 Profile 帧附带的质心峰表」。
 
-**有效质谱帧 → 更多设置** 集中配置 Centroid 重建。软件逐帧读取谱图类型，缺少类型标记时依据采样点分布推断。原始 Profile 帧保留采样值。Centroid 帧先应用已启用的 lockmass 校正，再按峰形和分辨率重建为 Profile，供谱图叠加和三种 EIC 算法共用。重建帧的质心匹配从重建曲线重新提峰。原始 TIC 和单帧原谱仍可在预览页查看。
+**有效质谱帧 → 更多设置** 集中配置 Centroid 重建。软件逐帧读取谱图类型，缺少类型标记时依据采样点分布推断。原始 Profile 帧保留采样值。Centroid 帧先应用已启用的 lockmass 校正，再按峰形和分辨率重建为 Profile，供谱图叠加和三种 EIC 算法共用。重建帧的质心匹配从重建曲线重新提峰。可在「结果查看」检查原始 TIC 和单帧原谱。
 
 默认按峰顶高度重建高斯峰，每个半高全宽采样 5 点，每侧计算 2.5 个半高全宽。也可选择积分面积、洛伦兹峰或伪 Voigt 峰。重建峰宽为 `FWHM = m / R(m) × 峰宽倍数`。分辨率模型可选 Orbitrap、恒定分辨率或自定义幂律。请根据仪器的分辨率标定选择模型。处理流程的参数和帧类型计数分别保存到 H5AD 的 `uns["processing"]["centroid_profile"]` 与 `uns["processing"]["frame_types"]`。
 
@@ -67,9 +98,24 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 在画布上添加「导入叠加谱」并连接「提取候选 m/z」，或添加「导入 m/z 清单」并直接连接「提取 EIC」的目标 m/z 输入。选中导入节点可上传 CSV、TSV 或 TXT；叠加谱应有 m/z 和强度两列，清单每行一个 m/z。完成提峰后，可以下载各叠加谱、候选或最终特征清单，以及流程生成的候选 m/z 并集。
 
+**定量并输出 H5AD → 特征筛选**　新流程默认要求最大零值比例 ≤ 0.995，细胞增强分数 S ≥ 0.10。前者按 Feature SNR 判定后的有效细胞统计，后者使用 SNR 截断前的 EIC。设每帧残差为 $R=I-B$，细胞定量窗口覆盖的帧为 $C$，其余帧为 $N$，则
+
+$$
+S = \frac{\operatorname{mean}_C(R)-\operatorname{mean}_N(R)}
+{\operatorname{mean}_C(|R|)+\operatorname{mean}_N(|R|)}.
+$$
+
+S 衡量每个 m/z 的信号在细胞脉冲期间相对背景增强的程度。分子是窗口内外扣除基线后的平均强度差，分母用两侧的平均绝对残差之和归一化，因此 S 无量纲，范围为 −1 到 1。S 为正表示窗口内平均信号更强，为负表示窗口外更强，接近 0 表示相对差异小。两侧残差全为 0 时记为 0。
+
+例如，若残差均非负，窗口内的平均残差为窗口外的 3 倍，则 S = (3 − 1) / (3 + 1) = 0.5。整条 EIC 与基线同时放大相同倍数，S 保持不变。单次脉冲也可能得到高分，可结合检出细胞数复核。把 S 下限设为 −1 可仅记录分数。载入已保存零值比例、尚无 S 参数的旧方法时，默认沿用原筛选方式。
+
+多文件逐文件筛选再取并集。单文件的 `var["feature_enrichment"]` 保存 S，合并后这一列显示各文件中通过筛选的最高分。`uns["feature_filter"]` 按文件序号保存源文件名、全部候选 m/z、分数、检出细胞数、零值比例与保留标记，便于排查组间缺失。
+
 在「数据导入与峰提取」的流程图中，参考离子 EIC、特征 EIC、跨文件与逐文件叠谱、候选 m/z 提取和特征降噪分别提供「线程并行」开关，默认开启并自动分配线程。各节点可单独关闭或指定上限。处理多个文件时还可开启「按文件并行」。图形界面固定使用新版 C/Cython 内核。通过 Python 包调用时，传入 `backend="python"` 可使用原算法。点击顶部「CPU 与内存占用」展开监控，点击「停止计算」可结束正在运行的提峰任务。[设置与运行说明](docs/spectrum_acceleration.md)
 
-点击流程图上的节点，在下方修改该节点的参数。参考离子 EIC 和特征 EIC 可以分别选择窗口提取、质心匹配或 Profile 线性插值。「保存流程」将节点、连线、布局和各节点的参数保存为 `.SCMeTA2-workflow.json`，「保存参数」将各节点参数单独保存为 `.SCMeTA2-params.json`。通过「加载配置」可直接打开两种文件。换批次时在数据导入页选择质谱文件，并为导入节点选择相应的谱图或清单。H5AD 的 `uns["processing_workflow"]` 保留本次流程和生效参数。
+点击流程图上的节点，在右侧修改参数。参考离子 EIC 和特征 EIC 可以分别选择窗口提取、质心匹配或 Profile 线性插值。点击「保存流程」将流程名称、节点、连线、布局及所有节点参数保存到同一个 `.SCMeTA-workflow.json` 文件。在「模板与方法文件」中选择该文件，点击「加载流程」即可一并恢复。旧版独立参数文件可通过同一入口更新当前流程中对应的节点。
+
+更换输入文件时，自动识别的 m/z 范围和分辨率随新文件更新，缺少相应元数据时沿用流程文件中的值。手动设置的值保持不变。每批次需选择质谱文件，并为导入节点选择相应的外部谱图或清单。H5AD 的 `uns["processing_workflow"]` 保留本次流程和生效参数。
 
 可在左侧“导入插件”加载可信 ZIP 插件包。Palantir 作为独立插件提供，导入后出现在“降维、聚类与轨迹”中。插件扩展入口和示例见 [SCMeTA2 插件指南](docs/plugins.md)。
 
@@ -95,21 +141,43 @@ See the [Windows installation guide](INSTALL_SCMM_GUI.md) and the [bilingual set
 
 - Read **mzML**, **mzXML**, or **Thermo RAW**, or reopen a processed **H5AD** dataset.
 - Process a single file or a batch using the workflow canvas. Sum spectra across files before peak picking, merge candidate lists into one axis before quantification, or quantify each file on its own axis and merge the results. The cell-first template derives candidate peaks from confirmed cell frames and uses the full eligible frame range to estimate background noise.
-- Use **Save workflow** to save the graph and settings as JSON, or **Save parameters** to save settings for application to an existing graph. Open either file with **Load configuration**. Select the current batch and any external spectrum or m/z list after loading.
+- Use **Save workflow** to store the workflow name, layout, connections and all node settings in one `.SCMeTA-workflow.json` file. **Load workflow** restores them together. Legacy parameter files update matching nodes in the current workflow. Automatic m/z bounds and resolution follow the new input file when available and fall back to the saved values. Manual values stay fixed. Select the current batch and any external spectrum or m/z list after loading.
 - Set the m/z range, instrument resolution, resampling density, reference ions, baseline windows, and signal thresholds.
 - **Multithreading** is on by default for reference and feature EIC extraction, spectrum summation, candidate m/z detection and denoising. Each node lets you choose automatic allocation, set a thread limit or turn threading off. **File-level multiprocessing** remains optional. The GUI uses the current C/Cython kernels. For the original implementation, pass `backend="python"` to the Python API. Expand **CPU and memory** to monitor the job or click **Stop** to end extraction and its workers.
 - **Eligible MS frames → More settings** controls automatic centroid reconstruction. Each acquired centroid scan is converted to a sampled profile after optional lock mass correction. Summation, reference EICs and feature EICs share this reconstruction. Original profile scans keep their acquired samples and can reuse an accompanying peak table. Choose Gaussian, Lorentzian or pseudo-Voigt peaks and match the resolving power model to your instrument. The run log reports scan counts by type. If a task fails, you can copy the full traceback or download the task log.
 - Combine several reference ions by union or intersection. Reference-ion matching uses the specified ppm tolerance. A confirming reference peak must pass both the baseline ratio and the reference SNR threshold. The reference threshold follows the feature SNR threshold unless set separately. The reference noise floor is used for zero baselines and unavailable reference noise estimates. Review low-confidence candidates in the EIC and manage their inclusion using the `cell_keep_reference_snr` label.
-- For per-frame internal calibration, enable **lock mass correction** on the **Eligible MS frames** node and enter the theoretical m/z of stable background ions. The default search half-width is 20 ppm. Common locks apply to every scan polarity, and positive/negative lists apply to their corresponding MS1 scans. The median of agreeing lock shifts corrects both spectrum summing and frame alignment. Frames with insufficient or conflicting locks retain their acquired mass axis. The preview page shows per-file coverage, hit rates and drift, saved in `uns["lockmass"]`.
+- For per-frame internal calibration, enable **lock mass correction** on the **Eligible MS frames** node and enter the theoretical m/z of stable background ions. The default search half-width is 20 ppm. Common locks apply to every scan polarity, and positive/negative lists apply to their corresponding MS1 scans. The median of agreeing lock shifts corrects both spectrum summing and frame alignment. Frames with insufficient or conflicting locks retain their acquired mass axis. **View Results** shows per-file coverage, hit rates and drift, saved in `uns["lockmass"]`.
 - Preserve `source_file` and the original zero-based `frame_id` for each cell. MS1 supplies the cell-by-feature matrix by default. Clear **Exclude MS2 scans** to include MS2 in spectrum summing and cell extraction. The resulting `obs["ms_level"]` records the original scan level.
+
+### Parameter optimization
+
+SCMeTA2 opens on **Data import and peak extraction**. Select **Parameter Optimization** in the sidebar to try settings on representative files. Trials run on a separate workflow draft. Start the production run from the import page to write the H5AD file.
+
+1. In **Trial run**, choose **Copy from data import** or select files and a time interval. Run through a selected node to inspect **TIC / EIC and spectra**, or choose **Run full trial** to enable comparisons.
+2. In **Control ions**, load a preset for the sample type and polarity. Review the separate cell and background tables. Check background signals in blanks and between pulses, especially when they rise during cell events. The [control library guide](docs/optimization_ions.md) covers presets, imports and sources.
+3. In **Trial QC**, review cell counts, features per cell, all-zero cells and the distribution of S. Use the linked traces and spectra to mark trusted pulses, weak pulses and background intervals.
+4. In **Parameter comparison**, pick the comparison that fits your question. Select a point, heatmap tile or table row, inspect **Changes** and check **Summary by file**.
+
+| Comparison | Use it to |
+|---|---|
+| One parameter | Locate the first loss of a control as a threshold tightens. Changes to reference detection or peak picking trigger recalculation from the affected node. |
+| Two-parameter heatmap | Vary two of Feature SNR, maximum zero fraction and minimum S while keeping the third at its trial value. |
+| Filter three-parameter combinations | Screen all combinations against limits on background hits, cell control detection and all-zero cells. |
+| Compare two full trials | Save trial A, change the workflow or its settings, then run B on the same files and intervals. Compare the resulting cell windows, features and controls. |
+
+Fixed-window sweeps reuse candidate peaks and cell windows. New workflows default to a maximum zero fraction of 0.995 and a minimum S of 0.10. S measures enrichment of baseline-subtracted EIC intensity inside cell windows relative to the surrounding signal. Values range from −1 to 1. Set the minimum to −1 to record S without filtering on it.
+
+The **background false-positive rate** is the fraction of evaluable background controls detected in confirmed cells. Evaluable controls match a candidate peak with EIC signal before filtering. Each peak counts once, excluding reference ions and peaks shared between control classes. A dash indicates no evaluable controls. The **control FDP** is the fraction of detected controls assigned to background. ROC and PR curves evaluate S alone using matched controls before filtering.
+
+Use **Independent validation** to estimate mean control FDP on held-out files. Results describe the selected controls. **Save selected workflow** includes the control list and tolerance. **Apply to data import** runs a full trial first, then transfers the workflow settings while preserving the production files, crop ranges and output path. See the [step-by-step guide in Chinese](docs/parameter_optimization.md).
 
 ### Inspect signals and perform quality control
 
-Inspect TIC, EIC, MS1 spectra, cell-extraction previews, summed spectra, and retained features. EIC views can overlay the detected cell frames for the selected source file.
+Open **Data import and peak extraction → View Results** after processing or loading an H5AD file to inspect TIC, EIC, MS1 spectra, cell-extraction previews, summed spectra and retained features. EIC views can overlay the detected cell frames for the selected source file.
 
 The **TIC / EIC** and **Cell extraction preview** tabs automatically show up to 20 minutes of the first processed file. The TIC sums the original MS1 intensities. The cell extraction preview shows the aligned EIC, with shading for detected cell windows and crosses for cell frames. Select a feature or use an annotation field in `var` to label the traces. New results store the excerpt in `uns["eic_preview"]` for offline use when the H5AD is reopened.
 
-Open **Lock Mass QC** on the preview page after extraction with lock mass enabled. The tab shows calibration coverage for each file, the selected file's drift and applied shift, and the distribution of errors before and after correction for matched lock ions in the same calibrated frames. Expand **Calibration details** for lock-ion hit counts and rates. All plots use the saved H5AD records and can be exported as SVG or PNG.
+Open **View Results → Lock Mass QC** after extraction with lock mass enabled. The tab shows calibration coverage for each file, the selected file's drift and applied shift, and the distribution of errors before and after correction for matched lock ions in the same calibrated frames. See **Calibration details** for lock-ion hit counts and rates. All plots use the saved H5AD records and can be exported as SVG or PNG.
 
 Quality control includes detected-feature counts, original total intensities, per-file distributions, and pseudobulk comparisons. Cell and feature filters use reversible keep flags, with `1` for retained and `0` for ignored. Two-dimensional gating supports embedding coordinates, numeric cell metadata, feature intensities, and density colouring.
 

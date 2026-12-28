@@ -81,6 +81,8 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
                    confirmed_apex=confirmed_apex[rows],
                    feature_ids=ids, local_mz=local_mz,
                    reference_columns=reference_columns, intensity=values)
+    if "labeled_mask" in detection:
+        preview["cell_window_id"] = np.asarray(detection["labeled_mask"])[rows].astype(np.int32, copy=False)
     if tic is not None:
         preview["tic"] = np.asarray(tic, dtype=float)[rows]
     return preview
