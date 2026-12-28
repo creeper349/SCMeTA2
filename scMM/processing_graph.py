@@ -27,12 +27,12 @@ NODE_TYPES = {
             ("extraction_method", "ppm_tol", "window_reduction", "gaussian_sigma_fraction", "centroid_match",
              "reuse_file_centroids", "centroid_intensity_mode", "prominence_ratio", "peak_distance",
              *OVERLAP_DEFAULTS, "file_workers", "compute_threads")),
-    "cells": ("识别细胞脉冲", "cells", {"eic": "eic"}, ("reference_mz", "reference_mode", "cell_threshold", "reference_snr_threshold", "reference_noise_floor", "baseline_window", "noise_window", "trim_half_height", "reference_height")),
+    "cells": ("识别细胞脉冲", "cells", {"eic": "eic"}, ("reference_mz", "reference_mode", "cell_threshold", "reference_snr_threshold", "reference_noise_floor", "baseline_window", "noise_window", "cell_region", "reference_height")),
     "cell_logic": ("细胞窗口逻辑运算", "cells", {"a": "cells", "b": "cells"}, ("logic_operation",)),
     "denoise": ("特征降噪", "peaks", {"eic": "eic", "cells": "cells"},
-                ("feature_snr", "baseline_window", "noise_window", "feature_block_size", "file_workers", "compute_threads", "denoise_execution")),
+                ("feature_aggregation", "feature_snr", "baseline_window", "noise_window", "feature_block_size", "file_workers", "compute_threads", "denoise_execution")),
     "quantify": ("定量并输出 H5AD", "result", {"peaks": "peaks"},
-                 ("max_zero_fraction", "feature_enrichment_min", "feature_merge_ppm", "frame_metadata", "create_qc")),
+                 ("max_zero_fraction", "feature_enrichment_min", "feature_merge_ppm", "frame_metadata")),
 }
 PORT_LABELS = {"frames": "质谱帧", "spectrum": "质谱图", "mz": "目标 m/z", "eic": "EIC",
                "cells": "细胞窗口", "peaks": "降噪后的特征", "result": "H5AD"}
@@ -41,8 +41,9 @@ COMMON_PARAMETERS = (
     "reference_mz", "reference_mode", "feature_merge_ppm", "ppm_tol",
     "mz_min", "mz_max", "resolution", "resample_points_per_fwhm", "ms_peak_snr_threshold",
     "prominence_ratio", "peak_distance", "cell_threshold", "feature_snr", "baseline_window",
-    "noise_window", "max_zero_fraction", "feature_enrichment_min", "feature_block_size", "frame_metadata", "create_qc",
-    "reference_snr_threshold", "reference_noise_floor", "trim_half_height", "reference_height", "exclude_ms2", "lockmass", "centroid_profile",
+    "noise_window", "max_zero_fraction", "feature_enrichment_min", "feature_block_size", "frame_metadata",
+    "reference_snr_threshold", "reference_noise_floor", "cell_region", "feature_aggregation", "reference_height",
+    "exclude_ms2", "lockmass", "centroid_profile",
 )
 CENTROID_PROFILE_DEFAULTS = {
     "peak_shape": "gaussian", "intensity_mode": "apex", "width_factor": 1.0, "eta": 0.2, "radius": 2.5,
@@ -53,7 +54,8 @@ EIC_DEFAULTS = {"extraction_method": "centroid", "window_reduction": "sum", "gau
                 "centroid_match": "legacy_max", "reuse_file_centroids": False, "centroid_intensity_mode": "apex",
                 **OVERLAP_DEFAULTS}
 PRESET_EIC_SETTINGS = {"extraction_method": "centroid", "centroid_match": "nearest", "reuse_file_centroids": True}
-NODE_DEFAULTS = {"files": None, "merge_file_candidates": False, "logic_operation": "OR", "target_merge_ppm": 10., "reference_height": None,
+NODE_DEFAULTS = {"cell_region": "half_height", "feature_aggregation": "max",
+                 "files": None, "merge_file_candidates": False, "logic_operation": "OR", "target_merge_ppm": 10., "reference_height": None,
                  "mass_expression": "", "file_workers": 1, "compute_threads": 0, "denoise_execution": "auto"}
 MASS_LIST_NODES = {"merge_mz", "target_merge"}
 
@@ -83,6 +85,14 @@ def _upgrade_reference_height(settings):
     return settings
 
 
+def graph_parameters(config, graph):
+    """Resolve the same defaults in trial runs and full processing."""
+    common = {name: getattr(config, name) for name in COMMON_PARAMETERS}
+    if common["cell_region"] is None:
+        common["cell_region"] = "half_height" if config.trim_half_height else "full"
+    return {**EIC_DEFAULTS, **common, **graph.get("parameters", {})}
+
+
 def upgrade_pulse_settings(document):
     """Upgrade workflow and parameter files without changing the caller's document."""
     def entries(doc):
@@ -92,15 +102,25 @@ def upgrade_pulse_settings(document):
 
     upgraded = {}
     for i, entry in enumerate(entries(document)):
-        original = entry.get("parameters", {}).get("reference_height")
+        if not isinstance(entry, dict) or not isinstance(entry.get("parameters", {}), dict):
+            raise ValueError("Invalid workflow node or parameters.")
+        params = entry.get("parameters", {})
+        original = params.get("reference_height")
         current = _upgrade_reference_height(original)
-        if current is not original:
-            upgraded[i] = current
+        if current is not original or "trim_half_height" in params or "create_qc" in params:
+            values = params.copy()
+            values.pop("create_qc", None)
+            if current is not original:
+                values["reference_height"] = current
+            if "trim_half_height" in values:
+                trim = values.pop("trim_half_height")
+                values.setdefault("cell_region", "half_height" if trim else "full")
+            upgraded[i] = values
     if upgraded:
         document = deepcopy(document)
         for i, entry in enumerate(entries(document)):
             if i in upgraded:
-                entry["parameters"]["reference_height"] = upgraded[i]
+                entry["parameters"] = upgraded[i]
     return document
 
 
@@ -207,6 +227,12 @@ def _check_parameters(values, allowed):
             raise ValueError(f"{name} must be 0 (auto), 1 (serial), or a positive integer limit.")
     if values.get("denoise_execution", "auto") not in ("auto", "separate", "inline"):
         raise ValueError("denoise_execution must be auto, separate or inline.")
+    if values.get("reference_mode", "union") not in ("union", "intersection"):
+        raise ValueError("reference_mode must be union or intersection.")
+    if values.get("cell_region", "half_height") not in ("full", "half_height", "apex"):
+        raise ValueError("cell_region must be full, half_height or apex.")
+    if values.get("feature_aggregation", "max") not in ("max", "sum", "reference"):
+        raise ValueError("feature_aggregation must be max, sum or reference.")
     if (profile := values.get("centroid_profile")) is not None and (
         not isinstance(profile, dict) or profile.keys() - CENTROID_PROFILE_DEFAULTS.keys()
     ):
@@ -302,6 +328,7 @@ def read_workflow(graph, *, reference_mz=None):
         raise ValueError("Unsupported SCMeTA workflow file or version.")
     if not isinstance(graph.get("name"), str) or not isinstance(graph.get("nodes"), list) or not isinstance(graph.get("connections"), list):
         raise ValueError("A workflow must include a name, nodes and connections.")
+    graph = upgrade_pulse_settings(graph)
     _check_parameters(graph.get("parameters", {}), COMMON_PARAMETERS)
     nodes = {}
     for node in graph["nodes"]:
@@ -364,7 +391,7 @@ def read_workflow(graph, *, reference_mz=None):
                 node["parameters"]["reference_mz"] = masses[0]
                 if len(masses) > 1:
                     _split_legacy_reference(graph, node, masses)
-    return upgrade_pulse_settings(graph)
+    return graph
 
 
 def execution_order(graph):
@@ -539,6 +566,8 @@ def resolve_node_settings(graph, defaults):
     """Fill node settings using current defaults and any values in older method files."""
     graph = deepcopy(read_workflow(graph))
     common = graph.pop("parameters", {})
+    if "trim_half_height" in defaults:
+        defaults = upgrade_pulse_settings({"parameters": defaults})["parameters"]
     inherited = {**NODE_DEFAULTS, **OVERLAP_DEFAULTS, **defaults, **common}
     for node in graph["nodes"]:
         individual = node.get("parameters", {})

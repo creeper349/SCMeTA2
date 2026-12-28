@@ -40,13 +40,14 @@ def test_extraction_job_loads_uploaded_axis_and_commits_after_success(tmp_path):
     assert job.done.wait(60)
     assert job.error is None, job.traceback
     data, path, qc = job.result
-    assert path == output and qc == pdf
-    assert qc.read_bytes().startswith(b"%PDF")
+    assert path == output and qc is None
+    assert pdf.read_bytes() == b"previous"
     assert data.obs["source_file"].tolist() == ["z.mzML", "a.mzML"]
     assert data.uns["processing"]["file_workers"]["features"] == min(2, worker_count(0))
     np.testing.assert_array_equal(data.X, CyESIData.read(output).X)
     assert not job.cancel()
     messages = [text for _, text in job.events.queue]
+    assert not any("PDF" in line for line in messages)
     assert any("[workflow:features]" in line for line in messages)
     assert not any(".scmm-output-" in line for line in messages)
     assert not list(tmp_path.glob(".scmm-output-*"))
@@ -138,17 +139,20 @@ def test_cancellation_before_publishing_keeps_both_files(tmp_path, monkeypatch):
     assert output.read_bytes() == qc.read_bytes() == b"previous"
 
 
-def test_publication_restores_old_qc_if_h5ad_cannot_be_replaced(tmp_path):
-    work = tmp_path / "stage"
-    work.mkdir()
+def test_publication_leaves_existing_pdf_untouched_if_h5ad_cannot_be_replaced(tmp_path, monkeypatch):
+    def prepare(request, scratch, progress):
+        assert "create_qc" not in request["config"]
+        Path(request["config"]["output_path"]).write_bytes(b"replacement")
+
+    monkeypatch.setattr(_processing_job, "_run_worker", prepare)
+    monkeypatch.setattr(CyESIData, "read", lambda _: object())
     target = tmp_path / "out.h5ad"
     target.mkdir()
     (tmp_path / "out_quality.pdf").write_bytes(b"previous")
-    for name in ("out_quality.pdf", "out.h5ad"):
-        (work / name).write_bytes(b"replacement")
     with pytest.raises(OSError):
-        _processing_job._publish(work / "out.h5ad", target)
+        run_processing_job(ProcessingConfig("x.mzML", target, [200.], create_qc=True), workflow=None)
     assert (tmp_path / "out_quality.pdf").read_bytes() == b"previous"
+    assert not list(tmp_path.glob(".scmm-output-*"))
 
 
 @pytest.mark.parametrize("checkpoint", [True, False])

@@ -132,6 +132,8 @@ def _combine_ranges(detections, operation):
 
 def combine_detections(branches, operation):
     """Combine confirmed intervals on an already aligned sequence of frames."""
+    from ..util.peak import reference_frame_scores, shared_reference_frames
+
     entries = list(branches.values())
     windows = _combine_ranges(entries, operation)
     if not windows:
@@ -185,4 +187,11 @@ def combine_detections(branches, operation):
         reference_snr_threshold=thresholds.pop() if len(thresholds) == 1 else None,
         reference_noise_floor=max(entry["reference_noise_floor"] for entry in entries),
     )
+    regions = {entry.get("cell_region", "half_height") for entry in entries}
+    result["cell_region"] = regions.pop() if len(regions) == 1 else "combined"
+    if all("reference_passed" in entry for entry in entries):
+        joint = sum(reference_frame_scores(entry) for entry in entries)
+        result["quantification_frames"] = shared_reference_frames(result, joint)
+    else:
+        result["quantification_frames"] = peaks
     return result

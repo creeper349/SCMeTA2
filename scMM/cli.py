@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from .analysis import render_quality_report
 from .file.data import THREAD_STEPS, CyESIData
 from .util.peak import DEFAULT_REFERENCE_NOISE_FLOOR
 
@@ -34,6 +33,8 @@ def _process(args):
         "metadata_by_file": _metadata_table(args.metadata),
         "ppm_tol": args.ppm,
         "cell_signal_threshold": args.cell_threshold,
+        "cell_region": args.cell_region,
+        "feature_aggregation": args.feature_aggregation,
         "feature_snr_threshold": args.feature_snr,
         "reference_snr_threshold": args.reference_snr,
         "reference_noise_floor": args.reference_noise_floor,
@@ -59,13 +60,6 @@ def _process(args):
     else:
         data = CyESIData.load_from_file(source, **kwargs)
     output = data.save(args.output)
-    print(output)
-    return 0
-
-
-def _qc(args):
-    data = CyESIData.read(args.input)
-    output = render_quality_report(data, args.output)
     print(output)
     return 0
 
@@ -121,6 +115,10 @@ def build_parser():
     process.add_argument("--lockmass-min-hits", type=int, default=1)
     process.add_argument("--lockmass-min-intensity", type=float, default=0.0)
     process.add_argument("--cell-threshold", type=float, default=5.0)
+    process.add_argument("--cell-region", choices=("full", "half_height", "apex"), default="half_height",
+                         help="Keep the full pulse, its connected half-height region, or just its apex.")
+    process.add_argument("--feature-aggregation", choices=("max", "sum", "reference"), default="max",
+                         help="Use each ion's maximum, the sum of positive net intensities, or one shared reference frame.")
     process.add_argument("--feature-snr", type=float, default=3.0)
     process.add_argument("--backend", choices=("auto", "python", "native"), default="auto",
                          help="spectrum summation and EIC backend (python restores the original path)")
@@ -155,11 +153,6 @@ def build_parser():
     )
     process.add_argument("--quiet", action="store_true")
     process.set_defaults(func=_process)
-
-    qc = subparsers.add_parser("qc", help="create a PDF quality report")
-    qc.add_argument("input", help="input H5AD file")
-    qc.add_argument("output", help="output PDF file")
-    qc.set_defaults(func=_qc)
 
     export = subparsers.add_parser("export", help="export X/obs/var CSV files")
     export.add_argument("input", help="input H5AD file")

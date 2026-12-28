@@ -51,6 +51,36 @@ def lockmass_controls(st, prefix, *, settings=None, configured=False):
     return values
 
 
+def mark_confirmed_ranges(figure, x, ranges):
+    """Map retained frame ranges to acquisition coordinates, including one-frame pulses."""
+    x = np.asarray(x)
+    if not len(x):
+        return
+    start, stop = np.asarray(ranges, dtype=int).reshape(-1, 2).T
+    edges = np.r_[x[0], (x[:-1] + x[1:]) / 2, x[-1]] if len(x) > 1 else x[0] + np.array([-.5, .5])
+    spans = np.column_stack((edges[start], edges[stop + 1]))
+    mark_cell_windows(figure, spans)
+    figure.update_layout(meta={"scmm_cell_windows": spans.tolist()})
+    figure.update_xaxes(range=[edges[0], edges[-1]], minallowed=edges[0], maxallowed=edges[-1])
+
+
+def mark_cell_windows(figure, spans):
+    """Shade time intervals independently of the visible intensity range."""
+    if not len(spans):
+        return
+    axis = dict(xref="x", yref="y domain", layer="below")
+    path = " ".join(f"M {a},0 L {a},1 L {b},1 L {b},0 Z" for a, b in spans)
+    shapes = [dict(type="path", path=path, fillcolor="#8ab7cd", opacity=.24, line_width=0, **axis)]
+    dividers = spans[1:, 0][spans[1:, 0] == spans[:-1, 1]]
+    line = dict(color="#527e96", width=1, dash="dot")
+    if len(dividers) > 50:
+        path = " ".join(f"M {x},0 L {x},1" for x in dividers)
+        shapes.append(dict(type="path", path=path, line=line, **axis))
+    else:
+        shapes.extend(dict(type="line", x0=x, x1=x, y0=0, y1=1, line=line, **axis) for x in dividers)
+    figure.update_layout(shapes=shapes)
+
+
 def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell extraction EIC", mark_cells=True):
     import plotly.graph_objects as go
     from plotly.colors import qualitative
@@ -67,7 +97,6 @@ def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell 
     starts = np.flatnonzero(window & np.r_[True, changed])
     stops = np.flatnonzero(window & np.r_[changed, True]) + 1
     spans = np.column_stack((edges[starts], edges[stops]))
-    dividers = edges[1:-1][changed & window[:-1] & window[1:]]
     figure = go.Figure()
     for i, (label, cols) in enumerate(traces):
         y = preview["tic"] if cols is None else eic_trace(preview, cols)
@@ -80,13 +109,7 @@ def eic_figure(preview, traces, *, title="细胞提取 EIC", export_title="Cell 
                 figure.add_scatter(x=rt[mask], y=y[mask], mode="markers", customdata=frames[mask], meta=label,
                                    name=name, showlegend=i == 0, marker=dict(color=marker_color, symbol="x", size=9),
                                    hovertemplate=hover)
-    if len(spans):
-        path = " ".join(f"M {a},0 L {a},1 L {b},1 L {b},0 Z" for a, b in spans)
-        shapes = [dict(type="path", path=path, xref="x", yref="y domain", layer="below",
-                       fillcolor="#8ab7cd", opacity=.24, line_width=0)]
-        shapes.extend(dict(type="line", x0=x, x1=x, y0=0, y1=1, xref="x", yref="y domain", layer="below",
-                           line=dict(color="#527e96", width=1, dash="dot")) for x in dividers)
-        figure.update_layout(shapes=shapes)
+    mark_cell_windows(figure, spans)
     figure.update_layout(title=title, xaxis_title="采集时间（min）", yaxis_title="信号强度",
                          meta={"scmm_cell_windows": spans.tolist(), "scmm_export_title": export_title},
                          height=460)

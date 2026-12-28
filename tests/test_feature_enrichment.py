@@ -3,8 +3,9 @@ import pandas as pd
 import pytest
 
 from scMM.file.data import CyESIData
+from scMM.file.graph_logic import combine_detections
 from scMM.processing_graph import read_workflow, workflow_template
-from scMM.util.peak import _feature_enrichment, denoise_cell_features, quantify_cell_features
+from scMM.util.peak import _feature_enrichment, denoise_cell_features, detect_cell_windows, quantify_cell_features
 from scMM.workflows import ProcessingConfig
 
 
@@ -16,6 +17,36 @@ def test_signed_residuals_with_unequal_frame_counts_and_missing_values():
     np.testing.assert_allclose(score, [.5, 0, 1, 3/7, np.nan])
     np.testing.assert_allclose(_feature_enrichment(2*r, ~cell, has_missing=True), -score)
     assert np.isnan(_feature_enrichment(r, np.zeros(5, bool), has_missing=True)).all()
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_reference_failure_is_only_a_diagnostic_row(backend):
+    from scMM.util._denoise_fast import status
+    if backend == "native" and not status(backend="native")["available"]:
+        pytest.skip("native denoising library not built")
+    frame = pd.DataFrame(np.zeros((51, 3), np.float32), columns=[200., 210., 220.])
+    frame.iloc[10] = [100, 0, 50]
+    frame.iloc[26] = [8, 100, 0]
+    options = dict(baseline_window=9, noise_window=11, backend=backend)
+    w = detect_cell_windows(frame, [200.], reference_snr_threshold=10, **options)
+    assert w["reference_confirmed"].tolist() == [True, False]
+
+    def quantify(windows):
+        peaks = denoise_cell_features(frame, windows, reference_indices=[0], show_progress=False,
+                                      parallel_workers=2, feature_block_size=2, **options)
+        return quantify_cell_features(frame, windows, peaks)
+
+    single = quantify(w)
+    np.testing.assert_array_equal(single["cell_df"], [[100, 50], [8, 0]])
+    np.testing.assert_array_equal(single["n_detected"], [1, 0, 1])
+    np.testing.assert_array_equal(single["zero_fraction"], [0., 1., 0.])
+    assert single["feature_enrichment"].iloc[1] == -1.
+    for op in ("OR", "AND"):
+        equivalent = quantify(combine_detections({"a": w, "b": w}, op))
+        for key in ("n_detected", "feature_enrichment", "zero_fraction", "kept_columns"):
+            np.testing.assert_array_equal(single[key], equivalent[key])
+        np.testing.assert_array_equal(single["cell_df"].iloc[:1], equivalent["cell_df"])
+        np.testing.assert_array_equal(single["feature_snr"][:1], equivalent["feature_snr"])
 
 
 @pytest.mark.parametrize("backend", ["python", "native"])
@@ -79,6 +110,31 @@ def test_invalid_workflow_score_rejected_before_extraction(value):
     out["parameters"] = {"feature_enrichment_min": value}
     with pytest.raises(ValueError, match="feature_enrichment_min"):
         read_workflow(graph)
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_merged_zero_fraction_uses_only_valid_confirmed_cells(tmp_path, independent):
+    files = [tmp_path / "left.raw", tmp_path / "right.raw"]
+    objects = []
+    for path in files:
+        x = np.zeros((61, 3), dtype=np.float32)
+        x[[10, 30, 50]] = [[20., 10., 10.], [20., 0., np.nan], [7., 10., 0.]]
+        obj = CyESIData._from_aligned_frames(
+            pd.DataFrame(x, columns=[100., 200., 300.]), pd.DataFrame({"frame_id": np.arange(len(x))}),
+            reference_mz=100., reference_mode="union", source_file=path, file_meta={}, dtype=np.float32,
+            baseline_window=9, noise_window=7, reference_snr_threshold=10., feature_enrichment_min=-1.,
+            max_zero_fraction=.5, show_progress=False)
+        objects.append(obj)
+    if independent:
+        merged = CyESIData._merge_independent_objects(objects)
+    else:
+        merged = CyESIData._merge_shared_objects(
+            objects, [(path, {}) for path in files], dataset=tmp_path, dtype=np.float32,
+            reference_mz=[100.], reference_mode="union", ppm_tol=10., resolution=35000.,
+            mz_range=(50., 500.), exclude_ms2=True, mz_list=[100., 200., 300.], spectrum_data=None)
+    np.testing.assert_array_equal(merged.obs.cell_keep_reference_snr, [1, 1, 0] * 2)
+    np.testing.assert_array_equal(merged.layers["eic_valid"][:, 2], [1, 0, 1] * 2)
+    np.testing.assert_array_equal(merged.var.zero_fraction, [0., .5, 0.])
 
 
 @pytest.mark.parametrize("independent", [False, True])

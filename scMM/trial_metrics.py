@@ -168,7 +168,8 @@ def detections(record, snr_min):
     snr = record["snr"]
     passed = snr >= snr_min
     valid = np.isfinite(snr)
-    zeros = zero_fraction(passed & (record["intensity"] != 0), None if valid.all() else valid)
+    zeros = zero_fraction(passed & (record["intensity"] != 0), None if valid.all() else valid,
+                          record.get("confirmed"))
     hits = passed & (record["intensity"] > 0)
     return hits, hits.sum(axis=0), zeros
 
@@ -278,8 +279,8 @@ def evaluate(record, ions, ppm, settings, marks=None, *, sparse_limit=3, include
     summary.update(event_controls(record, marks or {}))
     summary.update(candidates=len(n), windows=len(confirmed))
     reasons = np.select(
-        [n == 0, ~(zeros <= max_zero), ~keep, n_conf == 0],
-        ["no_hit", "zero", "score", "unconfirmed"],
+        [n == 0, n_conf == 0, ~(zeros <= max_zero), ~keep],
+        ["no_hit", "unconfirmed", "zero", "score"],
         default="detected",
     )
     features = pd.DataFrame(

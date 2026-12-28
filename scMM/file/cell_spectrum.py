@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 import operator
 import os
 from pathlib import Path, PureWindowsPath
@@ -70,10 +71,10 @@ def _local_path(source, info, raw_dir):
 
 
 def _peaks(scan, masses, heights, profile, resolution):
-    from .io import extract_peaks
-
     locally = masses is None
     if locally:
+        from .io import extract_peaks
+
         if profile is None:
             raise SpectrumUnavailable(f"扫描 {scan} 没有可用的质谱数据。")
         masses, heights = extract_peaks(profile, resolution_200=resolution)
@@ -107,21 +108,8 @@ def _raw_peaks(raw, scan, resolution, apex):
 
 
 def _xml_file(path):
-    from .io import load_single_file
-
-    if path.suffix.lower() == ".mzml":
-        with path.open("rb") as stream:
-            stream.seek(max(0, path.stat().st_size - 1024))
-            indexed = b"<indexListOffset>" in stream.read()
-        if indexed:
-            import pyopenms as oms
-            experiment = oms.OnDiscMSExperiment()
-            try:
-                if experiment.openFile(str(path)):
-                    return experiment, experiment.getMetaData()
-            except RuntimeError:
-                pass
-    experiment, _ = load_single_file(str(path), format="auto")
+    from .scan_index import xml_scans
+    experiment = xml_scans(path)
     return experiment, experiment
 
 
@@ -129,7 +117,8 @@ def _neighbors(filter_at, obs, info, source, scan, first, last, polarity):
     # Use every candidate in this file, including QC failures and gated-out cells.
     if "cell_window_frames" not in obs:
         raise SpectrumUnavailable("缺少细胞窗口宽度")
-    rows = obs.loc[obs["source_file"] == source, ["frame_id", "cell_window_frames"]]
+    same_file = obs["source_file"] == source
+    rows = obs.loc[same_file, ["frame_id", "cell_window_frames"]]
     if info.get("n_cells") != len(rows) or not rows["frame_id"].is_unique:
         raise SpectrumUnavailable("请加载包含该文件全部候选细胞的 H5AD")
     a = rows.to_numpy(dtype=np.float64)
@@ -138,6 +127,11 @@ def _neighbors(filter_at, obs, info, source, scan, first, last, polarity):
         raise SpectrumUnavailable("候选细胞帧号或窗口宽度无效")
     peaks, widths = a.astype(np.int64).T
     peaks += first
+    if source.lower().endswith(".raw") and "native_id" in obs:
+        labels = obs.loc[same_file, "native_id"].astype(str)
+        for i, label in enumerate(labels):
+            if match := re.search(r"\bscan=(\d+)", label):
+                peaks[i] = int(match[1])
 
     # V8 stores widths but no exact bounds for all files. Any window containing
     # its apex is contained in apex ± (width - 1) in *MS1* order. Check extra
@@ -200,7 +194,7 @@ def _background(filter_at, peaks_at, obs, info, source, scan, first, last, polar
 
 
 @contextmanager
-def _reader(path, info, frame, resolution):
+def _reader(path, info, frame, resolution, recorded=None):
     """Provide scan lookup in original file order, including intervening MS2."""
     if path.suffix.lower() == ".raw":
         from .reference_noise import _raw_file
@@ -208,6 +202,8 @@ def _reader(path, info, frame, resolution):
 
         with _raw_file(path) as raw:
             first, last = int(raw.RunHeaderEx.FirstSpectrum), int(raw.RunHeaderEx.LastSpectrum)
+            if recorded is not None:
+                frame = recorded - first
             if (info.get("thermo_first_scan") != first or info.get("thermo_last_scan") != last
                     or not 0 <= frame <= last - first
                     or (np.isfinite(info.get("timestamp", np.nan))
@@ -222,34 +218,36 @@ def _reader(path, info, frame, resolution):
                 return _raw_peaks(raw, number, resolution, number == first + frame)
 
             rt = float(raw.RetentionTimeFromScanNumber(first + frame)) * 60.
-            yield first, last, rt, filter_at, peaks_at, int
+            yield first, last, rt, filter_at, peaks_at, int, first + frame
         return
 
     from .profile import is_centroid_scan
-    experiment, meta = _xml_file(path)
+    experiment, _ = _xml_file(path)
     count = experiment.getNrSpectra()
     if not 0 <= frame < count:
         raise SpectrumUnavailable(f"{path.name} 的扫描范围或采集时间与 H5AD 不符。")
 
+    get_scan = lru_cache(maxsize=16)(experiment.getSpectrum)
+
     def scan_id(number):
-        label = meta.getSpectrum(number).getNativeID()
+        label = get_scan(number).getNativeID()
         match = re.search(r"\bscan=(\d+)", label)
         return int(match.group(1)) if match else number + 1
 
     def filter_at(number):
-        spec = meta.getSpectrum(number)
+        spec = get_scan(number)
         return spec.getMSLevel(), str(spec.getInstrumentSettings().getPolarity())
 
     def peaks_at(number):
-        spec = experiment.getSpectrum(number)
+        spec = get_scan(number)
         if is_centroid_scan(spec, resolution):
             return _peaks(scan_id(number), *spec.get_peaks(), None, resolution)
         return _peaks(scan_id(number), None, None, spec.get_peaks(), resolution)
 
-    yield 0, count - 1, meta.getSpectrum(frame).getRT(), filter_at, peaks_at, scan_id
+    yield 0, count - 1, get_scan(frame).getRT(), filter_at, peaks_at, scan_id, frame
 
 
-def read_cell_spectrum(adata, position, *, raw_dir=None, ppm=None):
+def read_cell_spectrum(adata, position, *, raw_dir=None, ppm=None, include_background=True):
     """Read a single detected cell apex by its original, zero-based obs position.
 
     A cell's frame_id is the maximum reference score in its window, indexed in
@@ -285,27 +283,30 @@ def read_cell_spectrum(adata, position, *, raw_dir=None, ppm=None):
         raise SpectrumUnavailable("缺少定位原始扫描所需的文件、帧号或保留时间信息。") from exc
 
     try:
-        with _reader(path, info, frame, resolution) as (first, last, rt, filter_at, peaks_at, scan_id):
-            index = first + frame
+        native_id = str(obs["native_id"].iloc[row]) if "native_id" in obs else ""
+        match = re.search(r"\bscan=(\d+)", native_id)
+        recorded = int(match[1]) if match else None
+        with _reader(path, info, frame, resolution, recorded) as (first, last, rt, filter_at, peaks_at, scan_id, index):
             scan = scan_id(index)
-            if "native_id" in obs:
-                recorded = re.search(r"\bscan=(\d+)", str(obs["native_id"].iloc[row]))
-                if recorded and int(recorded.group(1)) != scan:
-                    raise SpectrumUnavailable(f"{source} 的扫描范围或采集时间与 H5AD 不符。")
+            if recorded is not None and recorded != scan:
+                raise SpectrumUnavailable(f"{source} 的扫描范围或采集时间与 H5AD 不符。")
             level, polarity = filter_at(index)
             if level != 1 or (recorded_rt is not None and not np.isclose(rt, recorded_rt, rtol=0, atol=0.001)):
                 raise SpectrumUnavailable(f"{source} 扫描 {scan} 的 MS 级别或保留时间与 H5AD 不符。")
             mz, intensity, profile, locally = peaks_at(index)
-            try:
-                background, indexes, note = _background(
-                    filter_at, peaks_at, obs, info, source, index, first, last, polarity, mz, ppm
-                )
-                scans = tuple(map(scan_id, indexes))
-                corrected = np.maximum(intensity - background, 0.0)
-            except Exception as exc:
-                background = corrected = None
-                scans = ()
-                note = "无法扣背景，" + (str(exc) if isinstance(exc, SpectrumUnavailable) else "邻近扫描读取失败")
+            background = corrected = None
+            scans, note = (), ""
+            if include_background:
+                try:
+                    background, indexes, note = _background(
+                        filter_at, peaks_at, obs, info, source, index, first, last, polarity, mz, ppm
+                    )
+                    scans = tuple(map(scan_id, indexes))
+                    corrected = np.maximum(intensity - background, 0.0)
+                except Exception as exc:
+                    background = corrected = None
+                    scans = ()
+                    note = "无法扣背景，" + (str(exc) if isinstance(exc, SpectrumUnavailable) else "邻近扫描读取失败")
     except SpectrumUnavailable:
         raise
     except Exception as exc:

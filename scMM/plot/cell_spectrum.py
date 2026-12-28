@@ -22,7 +22,7 @@ def _short(text, limit):
 
 def _labels(figure, width=850, height=300):
     """Place names above the local peak envelope in the selected mass range."""
-    curve, tips = figure.data
+    curve, tips = figure.data[:2]
     selected = figure.layout.meta["selected"]
     left, right = figure.layout.xaxis.range
     top = figure.layout.yaxis.range[1]
@@ -85,7 +85,7 @@ def peak_masses(mz, intensity):
 
 
 def _spectrum_style(figure):
-    figure.update_layout(template="plotly_white", dragmode="zoom", hovermode="closest",
+    figure.update_layout(template="plotly_white", plot_bgcolor="white", dragmode="zoom", hovermode="closest",
                          font=dict(family="Arial, Microsoft YaHei, sans-serif", color="#202B34"),
                          hoverlabel=dict(bgcolor="white", bordercolor="#9CA9B6", font_color="#172535", align="left"))
     style = dict(showgrid=False, showline=True, linecolor="#303941", ticks="outside", automargin=True,
@@ -119,13 +119,19 @@ def label_spectrum(figure, mz, intensity, *, peaks=None, names=None, selected=No
     x, y = np.asarray(mz, float), np.asarray(intensity, float)
     if not len(x):
         return figure
+    pad = np.ptp(x) * .015 or .5
+    extent = (x.min() - pad, x.max() + pad)
     if not figure.layout.xaxis.range:
-        pad = np.ptp(x) * .015 or .5
-        figure.update_xaxes(range=(x.min() - pad, x.max() + pad))
+        figure.update_xaxes(range=extent)
     left, right = figure.layout.xaxis.range
     if not figure.layout.yaxis.range:
         maximum = y[(x >= left) & (x <= right)].max(initial=0.)
-        figure.update_yaxes(range=(0., maximum * 1.28 or 1.))
+        figure.update_yaxes(range=(0., maximum * 1.16 or 1.))
+    # Apply the full-scan limits before Streamlit serializes the chart. A
+    # selected peak may start zoomed in, and mirror spectra use both signs.
+    bottom, ceiling = figure.layout.yaxis.range
+    figure.update_xaxes(minallowed=min(left, extent[0]), maxallowed=max(right, extent[1]), autorange=False)
+    figure.update_yaxes(minallowed=bottom, maxallowed=max(ceiling, y.max(initial=0.) * 1.16), autorange=False)
     top = abs(figure.layout.yaxis.range[1 if sign == 1 else 0])
     if not top or left >= right:
         return figure
@@ -138,7 +144,8 @@ def label_spectrum(figure, mz, intensity, *, peaks=None, names=None, selected=No
 
 
 def cell_spectrum_figure(mz, intensity, *, annotations=None, relative=True, sticks=True, selected=None, center=None,
-                         half_width=.5, title="Single-cell MS1 spectrum", profile_mz=None, profile_intensity=None):
+                         half_width=.5, title="Single-cell MS1 spectrum", profile_mz=None, profile_intensity=None,
+                         extracted=None):
     """Show all measured points. The selected index is always a centroid index."""
     mz, intensity = np.asarray(mz, float), np.asarray(intensity, float)
     names = [escape(str(s)) if s else "" for s in annotations] if annotations is not None else [""] * len(mz)
@@ -158,7 +165,7 @@ def cell_spectrum_figure(mz, intensity, *, annotations=None, relative=True, stic
         center = mz[selected]
     view = extent if center is None else (center - half_width, center + half_width)
     local = y[(x >= view[0]) & (x <= view[1])].max(initial=0.)
-    top = (local or base * scale or 1.) * 1.28
+    top = (local or base * scale or 1.) * 1.16
     fig = go.Figure()
     hover = "m/z %{x:.6f}<br>" + tr("强度") + " %{customdata:.6g}"
     if relative:
@@ -175,6 +182,15 @@ def cell_spectrum_figure(mz, intensity, *, annotations=None, relative=True, stic
     fig.add_scattergl(x=mz, y=tips, mode="markers", marker=dict(color=_INK, size=10, opacity=.001),
                       text=names, hovertext=["<br>" + n if n else "" for n in names], customdata=raw_tips,
                       hovertemplate=hover + "%{hovertext}<extra></extra>")
+    if extracted is not None and len(extracted):
+        indices = extracted["peak_index"].to_numpy(int)
+        fig.add_scattergl(x=mz[indices], y=tips[indices], mode="markers", name="Extracted features",
+                          marker=dict(color="#D74524", symbol="circle-open", size=9, line_width=1.6),
+                          customdata=extracted[["mz", "cell_intensity"]].to_numpy(float),
+                          text=[escape(str(s)) for s in extracted["feature_id"]],
+                          hovertemplate=tr("特征") + " %{text}<br>" + tr("目标 m/z") + " %{customdata[0]:.6f}<br>"
+                                        + tr("本帧 m/z") + " %{x:.6f}<br>" + tr("细胞定量强度")
+                                        + " %{customdata[1]:.6g}<extra></extra>")
     _spectrum_style(fig)
     fig.update_layout(
         height=420, showlegend=False, margin=dict(l=60, r=18, t=16, b=50),
@@ -184,7 +200,7 @@ def cell_spectrum_figure(mz, intensity, *, annotations=None, relative=True, stic
     )
     fig.update_xaxes(range=view, minallowed=min(extent[0], view[0]), maxallowed=max(extent[1], view[1]))
     fig.update_yaxes(title_text=tr("相对强度 (%)" if relative else "强度"), range=[0., top],
-                     minallowed=0., maxallowed=max(top, base * scale * 1.28), tickformat=".3~g" if relative else ".3~s")
+                     minallowed=0., maxallowed=max(top, base * scale * 1.16), tickformat=".3~g" if relative else ".3~s")
     if not base:
         fig.add_annotation(text=tr("没有可显示的非零峰"), x=.5, y=.5, xref="paper", yref="paper", showarrow=False)
     _draw_labels(fig, _labels(fig))
@@ -214,6 +230,10 @@ def redraw_cell_spectrum(figure, *, file_format="svg", width=8, height=4.5, dpi=
             ax.vlines(x[visible], 0, y[visible], color=line_color, linewidth=line_width)
         else:
             ax.plot(x, y, color=line_color, linewidth=line_width)
+        if len(figure.data) > 2:
+            markers = figure.data[2]
+            ax.scatter(markers.x, markers.y, facecolors="none", edgecolors=markers.marker.color,
+                       s=24, linewidths=1., clip_on=True, zorder=3)
         if not y.max(initial=0.):
             ax.text(.5, .5, "No nonzero peaks to display", transform=ax.transAxes, ha="center")
         w, h = max(140, int(width * 690 / font_size)), max(70, int(height * 615 / font_size))

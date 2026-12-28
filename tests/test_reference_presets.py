@@ -88,9 +88,14 @@ def test_direct_cell_reference_list_and_manual_edit():
     app.button(key="workflow_apply_template").click().run()
     app.selectbox(key="workflow_selected").set_value("cells").run()
     key = next(x.key for x in app.multiselect if x.key.endswith("_cells_reference_mz"))
+    assert not any((w.key or "").endswith("_reference_mode") for w in app.selectbox)
+    assert "reference_mode" not in next(n["parameters"] for n in app.session_state.workflow_graph["nodes"]
+                                        if n["id"] == "cells")
     assert app.multiselect(key=key).proto.accept_new_options
     assert not any(x.key == key for x in app.text_area)
     app.multiselect(key=key).set_value(["PC 34:1 · 760.585082", "PC 34:2 · 758.569432"]).run()
+    assert not any((w.key or "").endswith("_reference_mode") for w in app.selectbox)
+    assert any("细胞窗口逻辑运算" in note.value for note in app.caption)
     assert parse_reference_mz(_mass(app.session_state.workflow_graph, "cells")) == [760.585082, 758.569432]
     app.multiselect(key=key).set_value(["893.5417", "DGTS 34:3 · 734.592930"]).run()
     app.selectbox(key="workflow_selected").set_value("denoise").run()
@@ -120,6 +125,7 @@ def test_raw_preview_reference_widgets_are_independent():
     assert not app.exception and not app.error
     assert app.multiselect(key="cell_preview_refs").value[0].endswith("893.542590")
     app.multiselect(key="cell_preview_refs").set_value(["893.5417", "874.7863"]).run()
+    assert not any(w.key == "cell_preview_mode" for w in app.selectbox)
     assert app.multiselect(key="cell_preview_refs").value == ["893.5417", "874.7863"]
     assert app.multiselect(key="preview_references").value == targets
     assert not app.exception and not app.error

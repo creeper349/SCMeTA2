@@ -539,7 +539,6 @@ class ProcessingRun:
     def cells(self, traces, params, report, *, allow_unobserved=False):
         refs = _reference_values(params["reference_mz"], traces.source.bounds)
         all_refs = []
-        threshold = params["reference_snr_threshold"]
         settings = params.get("reference_height")
         detected, height_qc = {}, {}
         for i, path in enumerate(traces.frames):
@@ -564,8 +563,8 @@ class ProcessingRun:
                 values, current_refs, reference_mode=params["reference_mode"], ppm_tolerance=traces.ppm,
                 baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                 cell_signal_threshold=params["cell_threshold"], reference_noise_floor=params["reference_noise_floor"],
-                reference_snr_threshold=params["feature_snr"] if threshold is None else threshold,
-                reference_min_height=minimum, trim_half_height=params["trim_half_height"],
+                reference_snr_threshold=params["reference_snr_threshold"],
+                reference_min_height=minimum, cell_region=params["cell_region"],
                 rt_seconds=traces.metadata[path].get("rt"), backend=self.config.backend,
                 reference_diagnostics=self.trial,
             )
@@ -644,7 +643,8 @@ class ProcessingRun:
         refs, _, matched = reference_matches(mz, windows.reference_mz, traces.ppm)
         detection = windows.detected[path]
         subset = {k: detection[k] for k in ("cell_mask", "noise_exclusion_mask", "window_ranges",
-                                             "reference_noise_floor") if k in detection}
+                                             "peak_frames", "quantification_frames",
+                                             "reference_noise_floor", "reference_confirmed") if k in detection}
         return item, index, mz, subset, refs[matched], params, max_zero_fraction, self.config.backend
 
     def denoise(self, traces, windows, params, report, *, max_zero_fraction):
@@ -678,7 +678,7 @@ class ProcessingRun:
         quantified = dict(self._files("_denoise_file", jobs, params, report))
         return traces, windows, quantified
 
-    def make_result(self, inputs, params, *, feature_snr, batch, report):
+    def make_result(self, inputs, params, *, feature_snr, feature_aggregation, batch, report):
         self.workers.request_stop()
         from .data import CyESIData
 
@@ -708,6 +708,7 @@ class ProcessingRun:
             obj = CyESIData._from_aligned_frames(
                 data, frame_obs, reference_mz=windows.reference_mz, reference_mode=windows.reference_mode,
                 source_file=path, file_meta=record, dtype=np.float32, extraction_result=quantified,
+                feature_aggregation=feature_aggregation,
                 frame_rt=meta.get("rt"), preview_rt=meta.get("rt") if preview else None, preview_tic=meta.get("tic"),
                 shared_preview=batch and not independent, preview_features=preview_features,
                 reference_trace=windows.eic.read(path) if preview and windows.eic is not traces else None,
@@ -825,17 +826,25 @@ def _preview(value):
         meta = traces.metadata[path]
         rt = meta["rt"].to_numpy(dtype=float)
         columns = windows.detected[path]["reference_indices"] if windows else np.arange(min(4, len(traces.axis_for(path).mz)))
-        data = traces.read(path).iloc[:, list(dict.fromkeys(columns))].copy()
         limit = np.searchsorted(rt, rt[0] + 1200, side="right") if np.all(np.diff(rt) >= 0) else len(rt)
+        data = traces.read(path).iloc[:limit, list(dict.fromkeys(columns))].copy()
+        minutes = rt[:limit] / 60.
         curves = {}
         for i, mass in enumerate(data.columns):
-            x, y = _sample(rt[:limit] / 60., data.iloc[:limit, i].to_numpy())
+            # Keep the original samples for pulses. Bucket maxima can erase adjacent events.
+            x, y = minutes, data.iloc[:, i].to_numpy()
+            if not windows:
+                x, y = _sample(x, y)
             curves[str(i)] = {"rt": x, "intensity": y, "mz": float(mass)}
         summary = {"source": path.name, "curves": curves}
         if windows:
             detected = windows.detected[path]
-            indices = detected["peak_frames"][detected["reference_confirmed"]]
-            summary.update(confirmed_rt=rt[indices[indices < limit]] / 60.,
+            keep = detected["reference_confirmed"] & (detected["peak_frames"] < limit)
+            indices = detected["peak_frames"][keep]
+            ranges = np.asarray(detected["window_ranges"], dtype=int).reshape(-1, 2)[keep]
+            summary.update(confirmed_rt=minutes[indices], confirmed_indices=indices,
+                           confirmed_ranges=np.minimum(ranges, limit - 1),
+                           frame_id=data.index.to_numpy(dtype=np.int64),
                            count=sum(int(entry["reference_confirmed"].sum()) for entry in windows.detected.values()))
             if windows.height_qc:
                 summary["reference_height_qc"] = windows.height_qc
@@ -976,6 +985,8 @@ def _execute_plan(plan, context, files, common, *, batch, report):
             elif kind == "cells":
                 if params["reference_snr_threshold"] is None:
                     params["reference_snr_threshold"] = feature_snr
+                params["cell_region"] = params.get("cell_region") or (
+                    "half_height" if params.get("trim_half_height", True) else "full")
                 axis = inputs["eic"].axis
                 if isinstance(axis, MassAxis) and axis.reference_mz is not None:
                     params["reference_mz"] = axis.reference_mz
@@ -987,7 +998,9 @@ def _execute_plan(plan, context, files, common, *, batch, report):
                 value = context.denoise(inputs["eic"], inputs["cells"], params, step,
                                         max_zero_fraction=max_zero_fraction)
             elif kind == "quantify":
-                value = context.make_result(inputs["peaks"], params, feature_snr=feature_snr, batch=batch, report=step)
+                value = context.make_result(inputs["peaks"], params, feature_snr=feature_snr,
+                                            feature_aggregation=denoise_params["feature_aggregation"],
+                                            batch=batch, report=step)
         except Exception as error:
             if hasattr(error, "add_note"):
                 error.add_note(f"节点 {label} ({key}) · {i + 1}/{len(plan)} · {last_percent}%")

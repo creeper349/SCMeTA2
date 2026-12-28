@@ -96,7 +96,7 @@ def test_processing_graph_preserves_default_quantification(tmp_path, monkeypatch
     monkeypatch.setattr(graph_processing, "extract_peaks", record_resolution)
     _, output, qc = run_processing(ProcessingConfig(output_path=tmp_path / "graph.h5ad", **options),
                                    workflow=graph, workflow_assets=assets)
-    assert (qc is not None and qc.is_file()) == (mode == "shared")
+    assert qc is None and not (tmp_path / "graph_quality.pdf").exists()
     assert resolutions == [resolution] * {"import_mz": 0, "independent": 2}.get(mode, 1)
     result = CyESIData.read(output)
     np.testing.assert_array_equal(result.var["mz"], baseline.var["mz"])
@@ -106,6 +106,7 @@ def test_processing_graph_preserves_default_quantification(tmp_path, monkeypatch
     assert result.uns["eic_preview"]["source_file"] == path.name
     assert "features" in result.uns["workflow_preview"]
     assert json.loads(result.uns["processing_workflow"])["version"] == 1
+    assert "create_qc" not in result.uns["processing_workflow"]
 
 
 def test_frame_node_can_disable_inherited_lockmass(tmp_path, monkeypatch):
@@ -267,7 +268,7 @@ page_data()
     assert settings["centroid_match"] == "legacy_max"
     method_key = node_widget(app, "features", "extraction_method")
     app.selectbox(key=method_key).set_value("linear").run()
-    assert app.checkbox(key=key).proto.disabled
+    assert all(widget.key != key for widget in app.checkbox)
     app.selectbox(key=method_key).set_value("centroid").run()
     assert not app.checkbox(key=key).proto.disabled
     assert app.checkbox(key=key).value
@@ -434,7 +435,9 @@ page_data()
     next(node for node in graph["nodes"] if node["id"] == "reference_eic")["parameters"] = {
         "ppm_tol": 2., "extraction_method": "window", "window_reduction": "gaussian", "gaussian_sigma_fraction": .3,
     }
-    next(node for node in graph["nodes"] if node["id"] == "cells")["parameters"] = {"reference_mz": [300.]}
+    next(node for node in graph["nodes"] if node["id"] == "cells")["parameters"] = {
+        "reference_mz": [300.], "reference_mode": "intersection",
+    }
     profile = parameters_file(graph, {"resolution": 48000., "reference_mz": [200., 210.]})
     app.file_uploader(key="workflow_upload_config").set_value(("settings.json", config_json(profile).encode(), "application/json")).run()
     app.button(key="workflow_load_config").click().run()
@@ -452,10 +455,8 @@ page_data()
     app.selectbox(key="workflow_selected").set_value("reference_ref2").run()
     enter_reference(app.selectbox(key=node_widget(app, "reference_ref2", "reference_mz")), "874.7863")
     app.selectbox(key="workflow_selected").set_value("cells").run()
-    mode = app.selectbox(key=node_widget(app, "cells", "reference_mode"))
-    assert mode.options == ["只要检出一个就判定为细胞", "多个均检出"]
-    assert mode.value == "union"
-    mode.set_value("intersection").run()
+    assert not any(w.key == node_widget(app, "cells", "reference_mode") for w in app.selectbox)
+    assert any("全部参考离子同时达标" in item.value for item in app.caption)
     app.selectbox(key="workflow_selected").set_value("denoise").run()
     app.number_input(key=node_widget(app, "denoise", "feature_snr")).set_value(5.25).run()
     app.selectbox(key="workflow_selected").set_value("output").run()
@@ -619,7 +620,7 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     def process(config, **kwargs):
         assert config.backend == "native"
         assert config.parallel_workers == 1
-        assert next(n for n in kwargs["workflow"]["nodes"] if n["id"] == "features")["parameters"]["file_workers"] == 0
+        assert next(n for n in kwargs["workflow"]["nodes"] if n["id"] == "features")["parameters"]["file_workers"] == 1
         data = CyESIData(X=np.ones((1, 1)))
         return data, Path(config.output_path), None
 
@@ -634,10 +635,10 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     app.selectbox(key="workflow_template_choice").set_value("cells").run()
     app.button(key="workflow_apply_template").click().run()
     app.selectbox(key="workflow_selected").set_value("output").run()
-    app.checkbox(key=node_widget(app, "output", "create_qc")).uncheck().run()
+    assert not any(w.key == node_widget(app, "output", "create_qc") for w in app.checkbox)
     assert not any(w.key in {"data_parallel_enabled", "data_native_enabled"} for w in app.checkbox)
     app.selectbox(key="workflow_selected").set_value("features").run()
-    app.selectbox(key=node_widget(app, "features", "file_mode")).set_value("auto").run()
+    assert not any(w.key == node_widget(app, "features", "file_mode") for w in app.selectbox)
     app.selectbox(key="workflow_selected").set_value("output").run()
     next(button for button in app.button if button.label == "开始峰提取").click().run()
     if job := app.session_state.background_job:
@@ -649,7 +650,7 @@ def test_running_workflow_preserves_data_import_settings(tmp_path, monkeypatch):
     assert not app.exception
     assert app.text_input(key="input_path").value == input_path
     assert app.text_input(key="processing_output_path").value == output_path
-    assert app.checkbox(key=node_widget(app, "output", "create_qc")).value is False
+    assert not any(w.key == node_widget(app, "output", "create_qc") for w in app.checkbox)
     assert app.session_state.workflow_graph["name"] == workflow_template("cells")["name"]
 
 
@@ -843,14 +844,15 @@ page_data()
     app.radio[0].set_value(app.radio[0].options[1]).run()
     app.selectbox(key="workflow_selected").set_value("cells").run()
     key = f"workflow_node_{app.session_state.workflow_generation}_cells"
-    assert app.checkbox(key=f"{key}_trim_half_height").value
-    app.checkbox(key=f"{key}_trim_half_height").uncheck().run()
+    assert app.selectbox(key=f"{key}_cell_region").value == "half_height"
+    app.selectbox(key=f"{key}_cell_region").set_value("full").run()
     assert app.selectbox(key=f"{key}_height_mode").value == "off"
     assert len(app.selectbox(key=f"{key}_height_mode").options) == 4
     for mode, field, value, stored in (("manual", "height", 400., 400.),
                                        ("quantile", "height_quantile", 30., .3),
                                        ("noise", "height_multiplier", 4., 4.)):
         app.selectbox(key=f"{key}_height_mode").set_value(mode).run()
+        assert not any(w.key == f"{key}_height_overrides" for w in app.text_area)
         app.number_input(key=f"{key}_{field}").set_value(value).run()
         params = parameters_file(app.session_state.workflow_graph, {})["nodes"]["cells"]["parameters"]
         assert params["reference_height"]["mode"] == mode
@@ -860,7 +862,8 @@ page_data()
     node = next(n for n in graph["nodes"] if n["id"] == "cells")
     assert node["parameters"].get("reference_height") is None
     node["parameters"]["reference_height"] = {"mode": "auto", "height": 100000.,
-                                               "blank_files": "old.mzML", "background_minutes": "0-0.8"}
+                                               "blank_files": "old.mzML", "background_minutes": "0-0.8",
+                                               "overrides": "734.5929 = 80000"}
     app.file_uploader(key="workflow_upload_config").set_value(("old.json", config_json(graph).encode(), "application/json")).run()
     app.button(key="workflow_load_config").click().run()
     assert any("旧版最低强度设置已更新" in w.value for w in app.warning)
@@ -869,11 +872,12 @@ page_data()
     assert len(app.selectbox(key=f"{key}_height_mode").options) == 4
     assert app.selectbox(key=f"{key}_height_mode").value == "manual"
     assert app.number_input(key=f"{key}_height").value == 100000.
+    assert app.text_area(key=f"{key}_height_overrides").value == "734.5929 = 80000"
     app.number_input(key=f"{key}_height").set_value(150000.).run()
     app.text_area(key=f"{key}_height_overrides").set_value("734.5929 = 100000").run()
     graph = app.session_state.workflow_graph
     params = parameters_file(graph, {})["nodes"]["cells"]["parameters"]
-    assert params["trim_half_height"] is False
+    assert params["cell_region"] == "full"
     settings = params["reference_height"]
     assert settings == {"mode": "manual", "height": 150000., "overrides": "734.5929 = 100000"}
     assert not app.exception and not app.error

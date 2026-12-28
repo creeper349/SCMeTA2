@@ -79,6 +79,36 @@ def test_trial_agrees_with_production(job, template):
     np.testing.assert_allclose(row["score"][keep], obj.var.feature_enrichment)
 
 
+def test_trial_and_graph_exclude_failed_reference_windows(tmp_path):
+    import pyopenms as oms
+    from scMM.trial_metrics import evaluate
+    from test_lockmass_eic import spectrum
+    from test_processing_graph import mz_workflow
+
+    path = str(tmp_path / "events.mzML")
+    exp = oms.MSExperiment()
+    for i in range(51):
+        heights = {10: [100, 0, 50], 26: [8, 100, 0]}.get(i, [0, 0, 0])
+        exp.addSpectrum(spectrum([200., 210., 220.], heights, i))
+    oms.MzMLFile().store(path, exp)
+    cfg = ProcessingConfig([path], str(tmp_path / "out.h5ad"), [200.], mz_min=198., mz_max=222.,
+                           baseline_window=9, noise_window=11, reference_snr_threshold=10., create_qc=False)
+    assets = {"candidates": b"mz\n200\n210\n220\n"}
+    graph = mz_workflow()
+    row = run_trial(cfg, graph, assets)["files"][path]
+    trial = evaluate(row, [], 10., (cfg.feature_snr, cfg.max_zero_fraction, cfg.feature_enrichment_min))
+    obj, _, _ = run_processing(cfg, workflow=graph, workflow_assets=assets)
+    np.testing.assert_array_equal(obj.obs.cell_keep_reference_snr, [1, 0])
+    np.testing.assert_array_equal(obj.var.mz, [200., 220.])
+    np.testing.assert_array_equal(obj.var.zero_fraction, [0., 0.])
+    report = obj.uns["feature_filter"]["0"]
+    assert report["n_cells"] == report["n_cell_frames"] == 1
+    np.testing.assert_array_equal(report["n_detected"], [1, 0, 1])
+    for key, column in (("n_detected", "confirmed_hits"), ("zero_fraction", "zero_fraction"),
+                        ("feature_enrichment", "S"), ("kept", "kept")):
+        np.testing.assert_array_equal(report[key], trial["features"][column])
+
+
 def test_trial_reuse_and_input_changes(job):
     cfg, graph, path = job
     first = run_trial(cfg, graph)

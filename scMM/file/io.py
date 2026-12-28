@@ -468,13 +468,18 @@ def _window_signal(mz, intensity, targets, half_width, limits, reduction, sigma_
     return result
 
 
-def _nearest_peak_signal(mz, intensity, targets, ppm):
+def _nearest_peak_indices(mz, targets, ppm):
     position = np.searchsorted(mz, targets)
     left = np.maximum(position - 1, 0)
     right = np.minimum(position, len(mz) - 1)
     dl, dr = np.abs(mz[left] - targets), np.abs(mz[right] - targets)
     nearest = np.where(dl <= dr, left, right)
     inside = np.minimum(dl, dr) / targets * 1e6 <= ppm
+    return nearest, inside
+
+
+def _nearest_peak_signal(mz, intensity, targets, ppm):
+    nearest, inside = _nearest_peak_indices(mz, targets, ppm)
     return np.where(inside, intensity[nearest], 0)
 
 

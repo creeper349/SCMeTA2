@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from math import isfinite
 import re
 from pathlib import Path
@@ -67,7 +67,7 @@ class ProcessingConfig:
     feature_block_size: int = 256
     metadata_path: str = ""
     frame_metadata: tuple[str, ...] = ()
-    create_qc: bool = True
+    create_qc: InitVar[bool] = False  # Accept legacy requests without saving a PDF setting.
     msconvert_path: str = ""
     rt_range: tuple[float, float] | None = None
     frame_range: tuple[int, int] | None = None
@@ -84,6 +84,8 @@ class ProcessingConfig:
     trim_half_height: bool = True
     reference_height: dict | None = None
     feature_enrichment_min: float = 0.1
+    cell_region: str | None = None
+    feature_aggregation: str = "max"
 
 
 def run_processing(
@@ -93,7 +95,7 @@ def run_processing(
     workflow: dict | None = None,
     workflow_assets: dict[str, bytes] | None = None,
 ):
-    """Extract a CyESI dataset and report GUI-friendly progress."""
+    """Return data, H5AD path and a reserved None for callers using the original triple."""
     from .file._acceleration import native_kernels
     from .file.compute import thread_limit
     from .util.parallel import worker_count
@@ -154,20 +156,9 @@ def run_processing(
             data.uns.setdefault("processing", {})["file_frame_ranges"] = pd.DataFrame(rows).fillna(float("nan"))
         report(0.88, f"写入 H5AD 结果 · {config.output_path}")
         output = data.save(config.output_path)
-    qc_output = None
-    create_qc = config.create_qc
-    if workflow is not None:
-        output_node = next(node for node in workflow["nodes"] if node["kind"] == "quantify")
-        create_qc = output_node.get("parameters", {}).get("create_qc", workflow.get("parameters", {}).get("create_qc", create_qc))
-    if create_qc:
-        from .analysis import render_quality_report
-
-        qc_output = output.with_name(f"{output.stem}_quality.pdf")
-        report(0.94, f"生成质量控制 PDF · {qc_output}")
-        render_quality_report(data, qc_output)
     confirmed = getattr(data, "uns", {}).get("processing", {}).get("n_reference_confirmed", data.n_obs)
     report(1.0, f"处理完成: {confirmed}/{data.n_obs} 个候选事件通过参考离子判定 · {data.n_vars} 个特征")
-    return data, output, qc_output
+    return data, output, None
 
 
 def _run_legacy_processing(config, batch, source, metadata, progress_callback):
@@ -187,6 +178,8 @@ def _run_legacy_processing(config, batch, source, metadata, progress_callback):
         "distance": config.peak_distance,
         "cell_signal_threshold": config.cell_threshold,
         "trim_half_height": config.trim_half_height,
+        "cell_region": config.cell_region,
+        "feature_aggregation": config.feature_aggregation,
         "feature_snr_threshold": config.feature_snr,
         "reference_snr_threshold": config.reference_snr_threshold,
         "reference_noise_floor": config.reference_noise_floor,

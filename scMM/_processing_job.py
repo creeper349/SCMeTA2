@@ -5,7 +5,6 @@ from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess
 import sys
@@ -198,28 +197,6 @@ def _runner(workflow, default=None):
         _lease.release()
 
 
-def _publish(staged, output):
-    qc = output.with_name(f"{output.stem}_quality.pdf")
-    pdf = staged.with_name(qc.name)
-    if not pdf.exists():
-        staged.replace(output)
-        return None
-
-    backup = staged.parent / "previous.pdf"
-    if qc.exists():
-        shutil.copyfile(qc, backup)
-    pdf.replace(qc)
-    try:
-        staged.replace(output)
-    except OSError:
-        if backup.exists():
-            backup.replace(qc)
-        else:
-            qc.unlink()
-        raise
-    return qc
-
-
 def extract(config, workflow, assets, progress):
     from .file.data import CyESIData
 
@@ -239,8 +216,8 @@ def extract(config, workflow, assets, progress):
             data = CyESIData.read(staged)
             progress.close()
             progress.check()
-            qc = _publish(staged, output)
-    return data, output, qc
+            staged.replace(output)
+    return data, output, None
 
 
 def _main(scratch, *, service=False):

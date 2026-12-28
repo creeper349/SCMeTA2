@@ -22,7 +22,7 @@ from .eic import extraction_preview, select_preview_features
 from .lockmass import LockMassConfig, correction_factors, fit_lockmass, lockmass_metadata
 from .profile import centroid_profile_settings, frame_summary
 from ..overlap_settings import FIT_DEFAULTS
-from ..util.peak import filter_spectrum, find_cell_peaks, zero_fraction
+from ..util.peak import confirmed_frame_mask, filter_spectrum, find_cell_peaks, zero_fraction
 from ..util.normalize import normalize
 from ..util.annotation import SDFMzSearcher, DEFAULT_ADDUCTS_NEG, DEFAULT_ADDUCTS_POS
 
@@ -121,8 +121,10 @@ def _merged_reference_qc(objects, obs):
     if "cell_keep_reference_snr" not in obs:
         return {}
     processing = objects[0].uns.get("processing", {})
-    settings = {key: processing[key] for key in ("reference_mode", "reference_snr_threshold", "reference_noise_floor")
-                if key in processing}
+    keys = ("reference_mode", "reference_snr_threshold", "reference_noise_floor", "cell_region", "feature_aggregation")
+    settings = {key: processing[key] for key in keys if key in processing}
+    if len({obj.uns["processing"].get("cell_region") for obj in objects}) > 1:
+        settings["cell_region"] = "combined"
     reports = [report for obj in objects for report in obj.uns.get("processing", {}).get("reference_height_qc", {}).values()]
     if reports:
         settings["reference_height_qc"] = {str(i): report for i, report in enumerate(reports)}
@@ -552,6 +554,10 @@ class CyESIData(AnnData):
                 gate_report = height_report(source_file, result, records)
                 if progress_callback:
                     progress_callback(1., height_message(gate_report))
+        aggregation = result.get("feature_aggregation", preprocess_kwargs.get("feature_aggregation", "max"))
+        if aggregation == "reference":
+            result = dict(result, peak_frames=result["quantification_frames"])
+        peak_frames = result["peak_frames"]
         if debug_hook is not None:
             debug_hook(
                 "find_cells",
@@ -559,15 +565,17 @@ class CyESIData(AnnData):
                     "signal": frame_data,
                     "baseline": result["baseline"],
                     "cell_mask": result["cell_mask"],
-                    "cell_idx": result["peak_frames"],
+                    "cell_idx": peak_frames,
                     "cell_confirmed": result["reference_confirmed"],
+                    "window_ranges": result["window_ranges"],
                     "reference_mz": result["reference_mz_matched"],
                     "frame_obs": frame_obs,
                 },
             )
 
-        peak_frames = result["peak_frames"]
         obs = frame_obs.iloc[peak_frames].copy()
+        if aggregation == "reference":
+            obs["quantification_frame_id"] = obs["frame_id"]
         obs.index = pd.Index(
             [f"{Path(source_file).stem}__cell_{i:07d}" for i in range(len(obs))],
             name="cell_id",
@@ -630,6 +638,8 @@ class CyESIData(AnnData):
             "reference_mz_matched": result["reference_mz_matched"].astype(float).tolist(),
             "reference_ppm_error": result["reference_ppm_error"].astype(float).tolist(),
             "reference_mode": reference_mode,
+            "cell_region": result.get("cell_region", "half_height"),
+            "feature_aggregation": aggregation,
             "reference_noise_floor": result["reference_noise_floor"],
             "n_reference_confirmed": int(confirmed.sum()),
             "n_frames": int(len(frame_data)),
@@ -650,9 +660,9 @@ class CyESIData(AnnData):
                 "zero_fraction": result["zero_fraction"].to_numpy(),
                 "n_detected": result["n_detected"],
                 "kept": keep,
-                "n_cell_frames": int(result["cell_mask"].sum()),
+                "n_cell_frames": int(confirmed_frame_mask(result).sum()),
                 "n_frames": int(len(frame_data)),
-                "n_cells": int(len(cell_df)),
+                "n_cells": int(confirmed.sum()),
                 "feature_enrichment_min": result["feature_enrichment_min"],
                 "max_zero_fraction": result["max_zero_fraction"],
             }},
@@ -1208,7 +1218,7 @@ class CyESIData(AnnData):
         var = pd.DataFrame(
             {
                 "mz": all_features.astype(float),
-                "zero_fraction": zero_fraction(combined.to_numpy(), valid),
+                "zero_fraction": zero_fraction(combined.to_numpy(), valid, obs.get("cell_keep_reference_snr")),
             },
             index=all_features,
         )
@@ -1441,7 +1451,7 @@ class CyESIData(AnnData):
         var = pd.DataFrame(
             {
                 "mz": centers,
-                "zero_fraction": zero_fraction(X, valid),
+                "zero_fraction": zero_fraction(X, valid, obs.get("cell_keep_reference_snr")),
                 "source_file_count": source_counts,
             },
             index=feature_ids,

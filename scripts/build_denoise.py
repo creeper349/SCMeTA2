@@ -15,7 +15,7 @@ SOURCES = ("_denoise_native.c", "_denoise_step.S", "_denoise_median.h")
 def _probe(binary, *, check=False):
     code = """import ctypes, sys
 dll = ctypes.CDLL(sys.argv[1])
-dll.has_avx2, dll.subtract_baseline, dll.measure_windows
+dll.has_avx2, dll.subtract_baseline, dll.measure_windows, dll.sum_positive_windows
 sys.exit(dll.denoise_abi() != 1)
 """
     return subprocess.run([sys.executable, "-I", "-B", "-c", code, binary], check=check,

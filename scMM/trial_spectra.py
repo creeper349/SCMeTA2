@@ -268,7 +268,12 @@ def _frame_details(record, signals, selected, frame):
             j = int(name[1:])
             field = "ref_snr" if name.startswith("r") else "snr"
             if len(event) and field in record:
-                item["窗口峰顶 SNR"] = record[field][event[0], j]
+                aggregation = record.get("feature_aggregation", "max")
+                at_reference = field == "snr" and aggregation == "reference"
+                item["参考帧 SNR" if at_reference else "窗口峰顶 SNR"] = record[field][event[0], j]
+                if field == "snr" and "intensity" in record:
+                    quantity = {"max": "窗口最大净强度", "sum": "窗口净强度总和", "reference": "参考帧净强度"}
+                    item[quantity[aggregation]] = record["intensity"][event[0], j]
             if name.startswith("r") and "ref_ratio" in record:
                 item["参考离子比值"] = record["ref_ratio"][row, j]
             if name.startswith("f") and "score" in record:

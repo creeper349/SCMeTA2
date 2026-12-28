@@ -76,7 +76,7 @@ def test_control_plateau_expands_scan_without_changing_quantification(record, pa
     limits = control_limits(files, panel, 10, settings)
     assert limits["min_score"] == {("GW", "cell"): 0.6359, ("GW", "background"): 0.2773}
     assert limits["snr"] == {("GW", "cell"): 8.36, ("GW", "background"): 16.8}
-    assert limits["max_zero"] == {("GW", "cell"): 1 / 3, ("GW", "background"): 0.5}
+    assert limits["max_zero"] == {("GW", "cell"): 0.5, ("GW", "background"): 1 / 3}
     for dimensions in (1, 2, 3):
         axes = [grid_values(scan_default(k, limits[k], dimensions), -1, 1000) for k in ("snr", "min_score")]
         for snr, scores in ((axes[0], [0.1]), ([3], axes[1])):
@@ -95,7 +95,7 @@ def test_control_plateau_expands_scan_without_changing_quantification(record, pa
 
 
 def test_snr_limit_uses_valid_event_count_and_confirmed_hits(record, panel):  # noqa: F811
-    # 404 valid events with a 0.995 zero limit require three detections.
+    # 402 valid confirmed cells with a 0.995 zero limit require three detections.
     record["snr"] = np.zeros((405, 8))
     record["snr"][0, :] = np.nan
     record["snr"][1:4, 1] = [50, 20, 17]
@@ -105,11 +105,16 @@ def test_snr_limit_uses_valid_event_count_and_confirmed_hits(record, panel):  # 
     record["confirmed"][2:4] = False
     files = {"test": record}
     limits = control_limits(files, panel, 10, (3, 0.995, 0.1))
-    assert limits["snr"]["test", "background"] == 17
+    assert not limits["snr"]
+    record["snr"][4:6, 1] = [14, 15]
+    record["snr"][4:6, 3] = [12, 14]
+    record["intensity"] = np.nan_to_num(record["snr"])
+    limits = control_limits(files, panel, 10, (3, 0.995, 0.1))
+    assert limits["snr"]["test", "background"] == 14
     assert limits["snr"]["test", "cell"] == 9
     limits = control_limits(files, panel, 10, (3, 1.0, 0.1))
     assert limits["snr"]["test", "background"] == 50
-    assert limits["snr"]["test", "cell"] == 9
+    assert limits["snr"]["test", "cell"] == 14
 
 
 def test_fast_comparison_matches_evaluation_and_export(record, panel):  # noqa: F811

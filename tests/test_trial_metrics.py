@@ -80,11 +80,11 @@ def test_closest_control_and_role_collisions(record):
 def test_confirmed_ions_and_per_feature_reasons(record, panel):
     result = evaluate(record, panel, 10., (3., .5, .1))
     row = result["summary"]
-    assert (row["candidates"], row["features"], row["windows"], row["cells"]) == (8, 4, 4, 3)
+    assert (row["candidates"], row["features"], row["windows"], row["cells"]) == (8, 3, 4, 3)
     assert (row["bg_hits"], row["bg_total"], row["bg_rate"]) == (1, 2, .5)
     assert (row["cell_hits"], row["cell_total"], row["cell_rate"]) == (1, 3, 1/3)
     assert (row["median"], row["sparse"], row["empty"]) == (2., 3, 0)
-    assert result["cells"]["count"].tolist() == [3, 2, 3, 1]
+    assert result["cells"]["count"].tolist() == [3, 2, 2, 1]
     assert result["cells"]["min"].tolist() == [1., 4., 7., 9.]
     assert result["ions"].status.tolist() == ["reference"] + ["matched"] * 5 + [
         "no_signal", "no_signal", "outside", "absent"]
@@ -92,7 +92,9 @@ def test_confirmed_ions_and_per_feature_reasons(record, panel):
     assert features.outcome.tolist() == ["detected", "detected", "score", "detected", "zero",
                                        "unconfirmed", "no_hit", "no_hit"]
     np.testing.assert_array_equal(features.S, record["score"])
-    np.testing.assert_array_equal(features.zero_fraction, [0., .5, .25, .25, .75, .5, 1., np.nan])
+    np.testing.assert_array_equal(features.zero_fraction, [0., .5, 1/3, 1/3, 2/3, 1., 1., np.nan])
+    assert features.hits.iloc[5] == 1 and features.confirmed_hits.iloc[5] == 0
+    assert not features.kept.iloc[5]
     np.testing.assert_array_equal(result["ions"].S.iloc[:8], record["score"])
     assert result["ions"].S.iloc[-2:].isna().all()
 
@@ -132,8 +134,10 @@ def test_trial_and_formal_thresholds_agree(record, panel, snr, max_zero, min_sco
     result = evaluate(record, panel, 10., (snr, max_zero, min_score))
     peaks = dict(intensity=record["intensity"], snr=record["snr"], feature_enrichment=record["score"],
                  baseline=None, feature_noise=None)
-    formal = quantify_cell_features(pd.DataFrame(record["eic"], columns=record["mz"]), {}, peaks,
+    formal = quantify_cell_features(pd.DataFrame(record["eic"], columns=record["mz"]),
+                                    {"reference_confirmed": record["confirmed"]}, peaks,
                                     snr, max_zero, feature_enrichment_min=min_score)
+    np.testing.assert_array_equal(result["features"].confirmed_hits, formal["n_detected"])
     np.testing.assert_array_equal(result["features"].kept, formal["kept_columns"])
     np.testing.assert_array_equal(result["features"].zero_fraction, formal["zero_fraction"])
     np.testing.assert_array_equal(result["cells"]["count"], (formal["cell_df"] > 0).sum(axis=1))

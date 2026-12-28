@@ -137,37 +137,15 @@ def _openms_chromatograms(exp, windows, exclude_ms2):
     return frame
 
 
-def spectrum_preview(path, scan_index=0, *, frame_id=None, msconvert_path=None):
+def spectrum_preview(path, scan_index=0, *, frame_id=None, msconvert_path=None, native_id=None):
     """Read a scan by its MS1 index or its original frame index."""
-    from scMM.file.io import load_single_file
+    from scMM.file.scan_index import read_ms1
 
-    exp, metadata = load_single_file(
-        str(path), format="auto", msconvert_path=msconvert_path
-    )
-    if frame_id is not None:
-        frame_id = int(frame_id)
-        count = exp.getNrSpectra()
-        if not 0 <= frame_id < count:
-            raise ValueError(f"Original frame {frame_id} is outside the source file (0–{count - 1}).")
-        spectrum = exp.getSpectrum(frame_id)
-        if spectrum.getMSLevel() != 1:
-            raise ValueError(f"Original frame {frame_id} is MS{spectrum.getMSLevel()}. This view shows MS1 spectra.")
-    else:
-        spectra = [spec for spec in exp if spec.getMSLevel() == 1]
-        count = len(spectra)
-        if not count:
-            raise ValueError("No MS1 spectra were found")
-        scan_index = min(max(0, int(scan_index)), count - 1)
-        spectrum = spectra[scan_index]
-        metadata["ms1_scan_index"] = scan_index
-    from scMM.file.profile import is_centroid_scan
-
-    metadata["centroided"] = is_centroid_scan(spectrum, metadata.get("resolution") or 35000.)
-    mz, intensity = spectrum.get_peaks()
+    (mz, intensity), rt, count, metadata = read_ms1(path, scan_index, frame_id, native_id)
     frame = pd.DataFrame(
         {"mz": np.asarray(mz, dtype=float), "intensity": np.asarray(intensity, dtype=float)}
     )
-    return frame, float(spectrum.getRT()), count, metadata
+    return frame, rt, count, metadata
 
 
 def cell_detection_preview(
@@ -210,6 +188,8 @@ def cell_detection_preview(
         frame.iloc[apices, frame.columns.get_loc("cell_apex")] = True
         frame["confirmed_apex"] = False
         frame.iloc[apices[payload["cell_confirmed"]], frame.columns.get_loc("confirmed_apex")] = True
+        ranges = np.asarray(payload["window_ranges"], dtype=int).reshape(-1, 2)
+        frame.attrs["confirmed_ranges"] = ranges[payload["cell_confirmed"]].tolist()
         captured["frame"] = frame
 
     data = CyESIData.load_from_file(

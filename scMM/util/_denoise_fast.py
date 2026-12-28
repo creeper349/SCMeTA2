@@ -23,6 +23,9 @@ def _load():
         dll.subtract_baseline.restype = ct.c_int
         dll.measure_windows.argtypes = (p, z, z, z, p, p, p, p, z, p, p, p, p, p, p, ct.c_int)
         dll.measure_windows.restype = None
+        if hasattr(dll, "sum_positive_windows"):
+            dll.sum_positive_windows.argtypes = (p, z, p, z, p, p)
+            dll.sum_positive_windows.restype = None
         return dll
     except (OSError, AttributeError):
         return None
@@ -133,3 +136,12 @@ class _Plan:
                              _ptr(noise), self.use_asm)
         _record("asm" if self.use_asm and cols >= 4 else "c")
         return intensity, snr, apex, noise
+
+    def sum_positive(self, res, intensity):
+        # Older ABI 1 libraries only implement peak heights.
+        if not hasattr(_lib, "sum_positive_windows"):
+            return False
+        totals = np.empty(res.shape[1], np.float64)
+        _lib.sum_positive_windows(_ptr(res), res.shape[1], _ptr(self.bounds), len(self.bounds),
+                                  _ptr(intensity), _ptr(totals))
+        return True

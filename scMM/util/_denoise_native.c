@@ -27,6 +27,22 @@ API int subtract_baseline(const float *input, size_t stride, size_t rows, size_t
     return make_residual(input, stride, rows, cols, width, residual, baseline);
 }
 
+/* Intensity already holds the peak height. Single-frame windows stay unchanged. */
+API void sum_positive_windows(const float *res, size_t cols, const int64_t *bounds,
+                              size_t cells, float *intensity, double *totals) {
+    for (size_t k = 0; k < cells; ++k) {
+        const size_t start = bounds[2*k], stop = bounds[2*k+1];
+        if (start == stop) continue;
+        for (size_t j = 0; j < cols; ++j) totals[j] = 0.;
+        for (size_t i = start; i <= stop; ++i) {
+            const float *row = res + i*cols;
+            for (size_t j = 0; j < cols; ++j)
+                if (row[j] > 0.f) totals[j] += (double)row[j];
+        }
+        for (size_t j = 0; j < cols; ++j) intensity[k*cols+j] = (float)totals[j];
+    }
+}
+
 /* Like scipy.ndimage.uniform_filter1d: update with the difference first.
    Squaring the residual is a float32 operation before the float64 mask. */
 static void step(const float *in, const float *out, double *sum, double *sq, size_t cols, size_t simd) {

@@ -74,6 +74,21 @@ def test_reference_mz_requires_a_feature_inside_ppm_tolerance():
         )
 
 
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_multiframe_event_uses_independent_net_feature_apices(backend):
+    from scMM.util._denoise_fast import status
+    if backend == "native" and not status(backend="native")["available"]:
+        pytest.skip("native denoising library not built")
+    frame = pd.DataFrame(np.full((41, 3), 2.), columns=[200., 210., 220.])
+    frame.iloc[19:22] = [[14., 42., 3.], [22., 12., 20.], [18., 8., 82.]]
+    out = find_cell_peaks(frame, 200., baseline_window=9, noise_window=11, backend=backend,
+                          show_progress=False, return_feature_diagnostics=True)
+    assert out["window_ranges"] == [(19, 21)]
+    np.testing.assert_array_equal(out["peak_frames"], [20])
+    np.testing.assert_array_equal(out["feature_apex_frames"], [[20, 19, 21]])
+    np.testing.assert_array_equal(out["cell_df"], [[20., 40., 80.]])
+
+
 def test_feature_diagnostics_use_the_same_apex_and_snr_as_extraction():
     frames = _synthetic_frames()
     frames.iat[22, 2] = 42.0

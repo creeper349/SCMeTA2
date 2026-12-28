@@ -182,6 +182,8 @@ def find_cell_peaks(
     baseline_window: int = 51,
     cell_signal_threshold: float = 5.0,
     trim_half_height: bool = True,
+    cell_region: str | None = None,
+    feature_aggregation: str = "max",
     reference_min_height=None,
     feature_snr_threshold: float = 3.0,
     reference_snr_threshold: float | None = None,
@@ -206,10 +208,12 @@ def find_cell_peaks(
     Reference ratios define candidate frames. Valleys separate pulses. A window
     is confirmed when its reference peak or peaks meet both the ratio and
     SNR criteria, combined by reference_mode. All candidates remain in cell_df.
-    With trim_half_height, quantification uses the continuous half-height
-    region around the net apex. Reference QC and FWHM use the full pulse.
+    cell_region selects the full pulse, its connected half-height region
+    (default), or its apex frame. Reference QC and FWHM use the full pulse.
+    feature_aggregation selects per-feature maxima, sums of positive net
+    signals, or all features at the shared reference apex.
     The reference SNR threshold defaults to the feature SNR threshold.
-    S compares mean signed residuals inside and outside the trimmed windows,
+    S compares mean signed residuals inside and outside confirmed trimmed windows,
     normalized by the sum of their mean absolute residuals before SNR filtering.
     Positive S indicates higher mean signal during cell pulses. Set
     feature_enrichment_min=-1 to report S without filtering by it.
@@ -224,7 +228,7 @@ def find_cell_peaks(
         data, reference_mz, reference_mode=reference_mode, ppm_tolerance=ppm_tolerance,
         baseline_filter=baseline_filter, baseline_window=baseline_window,
         cell_signal_threshold=cell_signal_threshold, trim_half_height=trim_half_height,
-        reference_min_height=reference_min_height,
+        reference_min_height=reference_min_height, cell_region=cell_region,
         reference_snr_threshold=feature_snr_threshold if reference_snr_threshold is None else reference_snr_threshold,
         reference_noise_floor=reference_noise_floor, noise_window=noise_window, dtype=dtype,
         rt_seconds=rt_seconds, backend=backend,
@@ -232,10 +236,12 @@ def find_cell_peaks(
     )
     if reference_min_height is not None:
         exclude_low_reference_windows(windows)
+    windows["feature_aggregation"] = feature_aggregation
     peaks = denoise_cell_features(
         data, windows, reference_indices=windows["reference_indices"], baseline_filter=baseline_filter,
         baseline_window=baseline_window, noise_window=noise_window, dtype=dtype,
         feature_block_size=feature_block_size, return_full_baseline=return_full_baseline,
+        feature_aggregation=feature_aggregation,
         return_feature_diagnostics=return_feature_diagnostics, show_progress=show_progress,
         progress_callback=progress_callback, parallel_workers=parallel_workers, backend=backend, **filter_kwargs,
     )
@@ -342,6 +348,8 @@ def _trim_half_height(windows, reference_masks, reference_mode):
             signal = profiles[:, :, 0]
         else:
             # Give each reference equal weight before combining its pulse shape.
+            eligible = windows["reference_passed"][rows] | ~windows["reference_confirmed"][rows, None]
+            profiles *= eligible[:, None, :]
             maxima = profiles.max(axis=1, keepdims=True)
             np.divide(profiles, maxima, out=profiles, where=maxima > 0)
             combine = np.max if reference_mode == "union" else np.min
@@ -368,11 +376,54 @@ def _trim_half_height(windows, reference_masks, reference_mode):
         windows["cell_mask"] = trimmed
 
 
+def reference_frame_scores(windows):
+    """Equalize passing ions within each pulse. Use SNR to resolve equal scores."""
+    net = windows["reference_signal"] - windows["reference_baseline"]
+    passed = windows["reference_passed"] & windows["reference_confirmed"][:, None]
+    weights = np.where(passed, windows["reference_peak_snr"], 0.)
+    heights = net[windows["reference_apex_frames"], np.arange(net.shape[1])]
+    scores = np.zeros((len(net), 2))
+    for rows, frames in _window_groups(windows["window_ranges"]):
+        profiles = np.fmax(net[frames], 0.)
+        profiles /= np.where(passed[rows], heights[rows], np.inf)[:, None, :]
+        scores[frames, 0] = profiles.sum(axis=2, dtype=float)
+        scores[frames, 1] = (profiles * weights[rows, None, :]).sum(axis=2, dtype=float)
+    return scores
+
+
+def shared_reference_frames(windows, scores):
+    """Select one physical frame per retained interval, including logic-node intersections."""
+    chosen = windows["peak_frames"].copy()
+    for rows, frames in _window_groups(windows["window_ranges"]):
+        signal, support = scores[frames, 0], scores[frames, 1]
+        best = signal.max(axis=1, keepdims=True)
+        offsets = np.where(signal == best, support, -np.inf).argmax(axis=1)
+        chosen[rows] = np.where(best[:, 0] > 0, frames[:, 0] + offsets, chosen[rows])
+    return chosen
+
+
+def _set_cell_region(windows, region, reference_masks, reference_mode):
+    if region == "half_height":
+        _trim_half_height(windows, reference_masks, reference_mode)
+    if reference_masks.shape[1] == 1:
+        chosen = np.where(windows["reference_confirmed"], windows["reference_apex_frames"][:, 0],
+                          windows["peak_frames"])
+    else:
+        chosen = shared_reference_frames(windows, reference_frame_scores(windows))
+    windows.update(cell_region=region, quantification_frames=chosen)
+    if region == "apex":
+        labels = windows["labeled_mask"]
+        labels.fill(0)
+        labels[chosen] = np.arange(1, len(chosen) + 1)
+        windows.update(noise_exclusion_mask=windows["cell_mask"], cell_mask=labels > 0,
+                       peak_frames=chosen, window_ranges=[(idx, idx) for idx in chosen.tolist()])
+
+
 def detect_cell_windows(
     data, reference_mz, *, reference_mode="union", ppm_tolerance=10.0,
     baseline_filter=median_filter, baseline_window=51, cell_signal_threshold=5.0,
     reference_snr_threshold=3.0, reference_noise_floor=DEFAULT_REFERENCE_NOISE_FLOOR,
-    noise_window=51, dtype=np.float32, reference_min_height=None, trim_half_height=True,
+    noise_window=51, dtype=np.float32, reference_min_height=None, trim_half_height=True, cell_region=None,
     rt_seconds=None, backend="auto", reference_diagnostics=False, **filter_kwargs,
 ):
     """Find ratio-defined windows and confirm their reference peaks using local SNR."""
@@ -381,6 +432,10 @@ def detect_cell_windows(
         raise TypeError("dtype must be a floating-point dtype")
     if reference_mode not in {"union", "intersection"}:
         raise ValueError("reference_mode must be 'union' or 'intersection'")
+    if cell_region is None:
+        cell_region = "half_height" if trim_half_height else "full"
+    if cell_region not in ("full", "half_height", "apex"):
+        raise ValueError("cell_region must be full, half_height or apex")
     if not np.isfinite(ppm_tolerance) or ppm_tolerance <= 0:
         raise ValueError("ppm_tolerance must be a positive finite number")
     if baseline_window < 1 or noise_window < 2:
@@ -470,8 +525,8 @@ def detect_cell_windows(
             minimum = minimum[apex, ref_columns]
         ref_passed &= height >= minimum
     windows["reference_confirmed"] = combine(ref_passed, axis=1)
-    if trim_half_height:
-        _trim_half_height(windows, reference_masks, reference_mode)
+    windows["reference_passed"] = ref_passed
+    _set_cell_region(windows, cell_region, reference_masks, reference_mode)
     return windows
 
 
@@ -490,7 +545,8 @@ def retain_cell_windows(detection, keep):
     labels = np.r_[0, np.cumsum(keep) * keep][detection["labeled_mask"]]
     detection.update(labeled_mask=labels, cell_mask=labels > 0)
     detection["window_ranges"] = [window for window, retained in zip(detection["window_ranges"], keep) if retained]
-    for key in ("peak_frames", "reference_confirmed", "reference_confirmed_before_height",
+    for key in ("peak_frames", "quantification_frames", "reference_passed",
+                "reference_confirmed", "reference_confirmed_before_height",
                 "reference_apex_frames", "reference_peak_snr", "reference_peak_fwhm_s"):
         if key in detection:
             detection[key] = detection[key][keep]
@@ -513,6 +569,29 @@ def _window_apex(residual, groups, n_cells):
         else:
             apex[rows] = frames[:, :1] + np.argmax(residual[frames], axis=1)
     return apex
+
+
+def _sum_positive_windows(residual, groups, intensity):
+    """Replace multi-frame peak heights with positive net sums in frame order."""
+    for rows, frames in groups:
+        if frames.shape[1] == 1:
+            continue
+        totals = np.zeros((len(rows), residual.shape[1]), dtype=np.float64)
+        for indices in frames.T:
+            totals += np.maximum(residual[indices], 0.)
+        intensity[rows] = totals
+
+
+def confirmed_frame_mask(windows):
+    """Keep candidate windows for QC but use only confirmed cells for S."""
+    mask = windows["cell_mask"]
+    confirmed = windows.get("reference_confirmed")
+    if confirmed is not None and not np.all(confirmed):
+        mask = mask.copy()
+        for i in np.flatnonzero(~np.asarray(confirmed, dtype=bool)):
+            start, stop = windows["window_ranges"][i]
+            mask[start:stop + 1] = False
+    return mask
 
 
 def _feature_enrichment(residual, cell_mask, *, has_missing=False):
@@ -539,10 +618,15 @@ def _feature_enrichment(residual, cell_mask, *, has_missing=False):
 def denoise_cell_features(
     data, windows, *, reference_indices=(), baseline_filter=median_filter,
     baseline_window=51, noise_window=51, dtype=np.float32, feature_block_size=256,
+    feature_aggregation="max",
     return_full_baseline=False, return_feature_diagnostics=False, return_apex_frames=False,
     show_progress=True, progress_callback=None, parallel_workers=1, backend="auto", **filter_kwargs,
 ):
-    """Measure baseline-corrected apex heights and SNR in preselected cell windows."""
+    """Measure net heights or positive sums. Sum mode keeps the apex SNR.
+
+    Reference mode measures every feature and its SNR at the same event frame.
+    All modes use the original windows for noise exclusion and enrichment.
+    """
     if feature_block_size < 1 or baseline_window < 1 or noise_window < 2:
         raise ValueError("window and block sizes must be positive, with noise_window at least 2")
     output_dtype = np.dtype(dtype)
@@ -550,8 +634,17 @@ def denoise_cell_features(
     X = data.to_numpy(dtype=output_dtype, copy=False)
     n_features = X.shape[1]
     cell_mask = windows.get("noise_exclusion_mask", windows["cell_mask"])
-    n_cells = len(windows["window_ranges"])
-    groups = list(_window_groups(windows["window_ranges"]))
+    ranges = windows["window_ranges"]
+    n_cells = len(ranges)
+    if feature_aggregation == "reference" and n_cells:
+        frames = np.asarray(windows.get("quantification_frames", windows.get("peak_frames", [])), dtype=np.intp)
+        limits = np.asarray(ranges)
+        if frames.shape != (n_cells,) or np.any((frames < limits[:, 0]) | (frames > limits[:, 1])):
+            raise ValueError("Reference quantification needs one frame within each cell window.")
+        ranges = np.column_stack((frames, frames))
+    elif feature_aggregation not in ("max", "sum", "reference"):
+        raise ValueError("feature_aggregation must be max, sum, or reference")
+    groups = list(_window_groups(ranges))
     reference_indices = np.asarray(reference_indices, dtype=np.int64)
     reference_noise_floor = windows["reference_noise_floor"]
     baseline_full = np.empty_like(X) if return_full_baseline else None
@@ -562,7 +655,7 @@ def denoise_cell_features(
     enrichment = np.empty(n_features, dtype=np.float64)
     # Trial runs can include extra frames to estimate the local baseline at the edges.
     score_range = windows.get("score_range", slice(None))
-    score_mask = windows["cell_mask"][score_range]
+    score_mask = confirmed_frame_mask(windows)[score_range]
     non_cell = (~cell_mask).astype(np.float64)[:, None]
 
     def window_sum(values=1., positions=Ellipsis):
@@ -577,7 +670,7 @@ def denoise_cell_features(
     native = None
     if backend != "python":
         from ._denoise_fast import prepare
-        native = prepare(X, cell_mask, windows["window_ranges"], count, baseline_window, noise_window,
+        native = prepare(X, cell_mask, ranges, count, baseline_window, noise_window,
                          feature_block_size, baseline_filter is median_filter and not filter_kwargs, backend=backend)
 
     def background_noise(samples, local_refs):
@@ -607,6 +700,8 @@ def denoise_cell_features(
                                       noise_full is not None, apex_frames is not None)
             if measured is not None:
                 target = slice(col_start, col_stop)
+                if feature_aggregation == "sum" and not native.sum_positive(residual, measured[0]):
+                    _sum_positive_windows(residual, groups, measured[0])
                 cell_matrix[:, target], feature_snr[:, target] = measured[:2]
                 enrichment[target] = _feature_enrichment(residual[score_range], score_mask)
                 if baseline_full is not None:
@@ -671,6 +766,11 @@ def denoise_cell_features(
         corrected_apex = np.maximum(signal, 0.0)
         cell_matrix[:, col_start:col_stop] = corrected_apex
         feature_snr[:, col_start:col_stop] = corrected_apex / np.maximum(noise, eps)
+        if feature_aggregation == "sum":
+            output = cell_matrix[:, col_start:col_stop]
+            _sum_positive_windows(residual, groups, output)
+            if has_missing:
+                output[invalid] = np.nan
 
     starts = range(0, n_features, feature_block_size)
     with tqdm(total=len(starts), desc="Cell feature extraction", unit="block", disable=not show_progress) as progress:
@@ -686,8 +786,13 @@ def denoise_cell_features(
             "feature_noise": noise_full, "feature_apex_frames": apex_frames}
 
 
-def zero_fraction(intensity, valid=None):
-    """Fraction of non-detections among events with an evaluable EIC."""
+def zero_fraction(intensity, valid=None, confirmed=None):
+    """Fraction of non-detections among confirmed cells with an evaluable EIC."""
+    if confirmed is not None and not np.all(confirmed):
+        rows = np.asarray(confirmed, dtype=bool)[:, None]
+        if not rows.any():
+            return np.ones(intensity.shape[1])
+        valid = np.broadcast_to(rows, intensity.shape) if valid is None else valid & rows
     if valid is None:
         return np.mean(intensity == 0, axis=0) if len(intensity) else np.ones(intensity.shape[1])
     total = valid.sum(axis=0)
@@ -706,7 +811,13 @@ def quantify_cell_features(data, windows, peaks, feature_snr_threshold=3.0, max_
     valid = np.isfinite(peaks["snr"])
     if valid.all():
         valid = None
-    zero_fraction_values = zero_fraction(cell_matrix, valid)
+    confirmed = windows.get("reference_confirmed")
+    zero_fraction_values = zero_fraction(cell_matrix, valid, confirmed)
+    hits = cell_matrix > 0
+    if confirmed is not None:
+        hits &= np.asarray(confirmed, dtype=bool)[:, None]
+    n_detected = hits.sum(axis=0)
+    del hits
     keep_mask = zero_fraction_values <= max_zero_fraction
     enrichment = peaks["feature_enrichment"]
     if feature_enrichment_min > -1:
@@ -727,7 +838,7 @@ def quantify_cell_features(data, windows, peaks, feature_snr_threshold=3.0, max_
         "feature_enrichment": pd.Series(enrichment, index=data.columns),
         "feature_enrichment_min": float(feature_enrichment_min),
         "max_zero_fraction": float(max_zero_fraction),
-        "n_detected": np.count_nonzero(cell_matrix > 0, axis=0),
+        "n_detected": n_detected,
         "kept_columns": pd.Series(keep_mask, index=data.columns),
     }
     if valid is not None:

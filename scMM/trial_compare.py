@@ -85,14 +85,14 @@ def control_limits(files, ions, ppm, settings):
         if matched.empty:
             continue
         columns = matched.column.to_numpy(int)
-        data = {k: record[k][:, columns] for k in ("snr", "intensity")}
+        confirmed = np.asarray(record["confirmed"], dtype=bool)
+        data = {k: record[k][np.ix_(confirmed, columns)] for k in ("snr", "intensity")}
         hits, _, zeros = detections(data, snr_min)
         scores = record["score"][columns]
-        confirmed = np.asarray(record["confirmed"], dtype=bool)
-        called = feature_mask(scores, zeros, max_zero, min_score) & hits[confirmed].any(axis=0)
+        called = feature_mask(scores, zeros, max_zero, min_score) & hits.any(axis=0)
         for i in np.flatnonzero(called):
             group = (path, matched.role.iloc[i])
-            limit = _snr_limit(data["snr"][:, i], data["intensity"][:, i], confirmed & hits[:, i], max_zero)
+            limit = _snr_limit(data["snr"][:, i], data["intensity"][:, i], hits[:, i], max_zero)
             for key, value in (("snr", limit), ("min_score", scores[i]), ("max_zero", zeros[i])):
                 _, lo, hi, _ = PARAMETERS[key]
                 if key == "max_zero":
@@ -186,7 +186,6 @@ def rerun(snapshot, graph, progress, previous=None):
         list(snapshot["paths"]),
         "",
         [],
-        create_qc=False,
         backend="native",
         file_ranges=snapshot["ranges"],
         parallel_workers=1,

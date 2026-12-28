@@ -235,7 +235,7 @@ def _setup(st, draft, terminal):
     if not (start or stop):
         return
     config = ProcessingConfig(
-        selected.copy(), "", [], create_qc=False, backend="native", file_ranges=ranges, parallel_workers=1
+        selected.copy(), "", [], backend="native", file_ranges=ranges, parallel_workers=1
     )
     previous = draft.get("result")
     trial_graph = deepcopy(graph)

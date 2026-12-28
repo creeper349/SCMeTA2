@@ -19,6 +19,7 @@ def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fract
     data = read_trace(item, index, mz)
     peaks = denoise_cell_features(
         data, detection, reference_indices=refs,
+        feature_aggregation=params.get("feature_aggregation", "max"),
         baseline_window=params["baseline_window"], noise_window=params["noise_window"],
         feature_block_size=params["feature_block_size"], show_progress=False,
         parallel_workers=parallel_workers, backend=backend,
@@ -27,5 +28,6 @@ def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fract
     if params.get("_trial"):
         return peaks
     # Detection metadata already lives in the coordinator.
-    return quantify_cell_features(data, {}, peaks, params["feature_snr"], max_zero_fraction,
+    scope = {"reference_confirmed": detection.get("reference_confirmed")}
+    return quantify_cell_features(data, scope, peaks, params["feature_snr"], max_zero_fraction,
                                   feature_enrichment_min=params.get("feature_enrichment_min", 0.1))

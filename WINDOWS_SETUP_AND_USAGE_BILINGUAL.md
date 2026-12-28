@@ -131,11 +131,10 @@ http://127.0.0.1:8501
   --feature-strategy shared
 ```
 
-检查和导出结果：
+提峰结果保存在 H5AD 中。可在网页的「预处理与质量控制 → 交互式 QC」查看并导出质控图。命令行可用于检查结果和导出表格。
 
 ```powershell
 .\.scmm-env\Scripts\scmm.exe inspect "D:\results\experiment.h5ad"
-.\.scmm-env\Scripts\scmm.exe qc "D:\results\experiment.h5ad" "D:\results\qc.pdf"
 .\.scmm-env\Scripts\scmm.exe export "D:\results\experiment.h5ad" "D:\results\csv"
 ```
 
@@ -286,11 +285,10 @@ Process a directory with a shared feature axis:
   --feature-strategy shared
 ```
 
-Inspect and export results:
+Extraction saves the results in H5AD. Open **Interactive QC** in the preprocessing page to review and export quality plots. Use the commands below to inspect the results and export tables.
 
 ```powershell
 .\.scmm-env\Scripts\scmm.exe inspect "D:\results\experiment.h5ad"
-.\.scmm-env\Scripts\scmm.exe qc "D:\results\experiment.h5ad" "D:\results\qc.pdf"
 .\.scmm-env\Scripts\scmm.exe export "D:\results\experiment.h5ad" "D:\results\csv"
 ```
 

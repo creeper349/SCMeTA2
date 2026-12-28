@@ -12,10 +12,8 @@ from .graph_processing import (
     ProcessingRun, FrameSource, MassAxis, Spectrum, Windows, Traces, _execute_plan, _preview,
 )
 from .trim import ranges_for_file, selected_frames
-from ..processing_graph import (
-    COMMON_PARAMETERS, EIC_DEFAULTS, execution_order, read_workflow,
-)
-from ..util.peak import denoise_cell_features, reference_matches
+from ..processing_graph import execution_order, graph_parameters, read_workflow
+from ..util.peak import denoise_cell_features, reference_frame_scores, reference_matches, shared_reference_frames
 
 
 def _inside(frames, rt, limits, prefix=""):
@@ -108,6 +106,7 @@ def _diagnostics(data, detection, refs, params, backend):
         cols = matches[indices] - start
         result = denoise_cell_features(
             data.iloc[:, start:start + width], detection, reference_indices=cols, backend=backend,
+            feature_aggregation=params["feature_aggregation"],
             baseline_window=params["baseline_window"], noise_window=params["noise_window"],
             feature_block_size=width, show_progress=False, return_full_baseline=True, return_feature_diagnostics=True)
         noise[:, indices] = result["feature_noise"][:, cols]
@@ -167,7 +166,22 @@ class _TrialRun(ProcessingRun):
         return _interval(traces.metadata[path], self.config.file_ranges[str(path)])
 
     def cells(self, traces, params, report, **kwargs):
-        return super().cells(traces, params, report, allow_unobserved=True)
+        windows = super().cells(traces, params, report, allow_unobserved=True)
+        for path, det in windows.detected.items():
+            if path not in self.padding or len(det["window_ranges"]) == 0:
+                continue
+            # Clip before joining branches or summing scans. Padding is for
+            # baseline and noise estimates, never part of a quantified event.
+            core = self.interval(traces, path)
+            ranges = det["window_ranges"]
+            if ranges[0][0] < core.start or ranges[-1][1] >= core.stop:
+                det.setdefault("noise_exclusion_mask", det["cell_mask"])
+                det["labeled_mask"][:core.start] = 0
+                det["labeled_mask"][core.stop:] = 0
+                det["cell_mask"] = det["labeled_mask"] > 0
+                det["window_ranges"] = [(max(a, core.start), min(b, core.stop - 1)) for a, b in ranges]
+                det["quantification_frames"] = shared_reference_frames(det, reference_frame_scores(det))
+        return windows
 
     def combine_windows(self, inputs, wires, operation, report):
         result = super().combine_windows(inputs, wires, operation, report)
@@ -181,11 +195,7 @@ class _TrialRun(ProcessingRun):
 
     def _quantification_job(self, path, item, meta, traces, windows, params, max_zero_fraction):
         args = super()._quantification_job(path, item, meta, traces, windows, params, max_zero_fraction)
-        core = self.interval(traces, path)
-        detection = args[3]
-        detection["score_range"] = core
-        detection["window_ranges"] = [(max(a, core.start), min(b, core.stop - 1))
-                                      for a, b in detection["window_ranges"]]
+        args[3]["score_range"] = self.interval(traces, path)
         return args
 
     def denoise(self, traces, windows, params, report, *, max_zero_fraction):
@@ -221,18 +231,19 @@ class _TrialRun(ProcessingRun):
             record.update(ref_mz=masses, ref_eic=values)
         return interval
 
-    def _windows(self, path, windows):
+    def _windows(self, path, windows, aggregation="max"):
         record = self._record(path)
         meta = windows.eic.metadata[path]
         interval = _interval(meta, self.config.file_ranges[str(path)])
         frames = meta.index.to_numpy()
         d = windows.detected[path]
         borders = np.asarray(d["window_ranges"], dtype=int).reshape(-1, 2)
-        borders = borders.clip(interval.start, interval.stop - 1)
         record.update(ref_mz=d["reference_mz_matched"], ref_eic=d["reference_signal"][interval],
                       ref_baseline=d["reference_baseline"][interval], ref_noise=d["reference_noise"][interval],
                       ref_snr=d["reference_peak_snr"], ref_ratio=d["reference_ratio"][interval],
-                      cell_frames=frames[d["peak_frames"]], confirmed=d["reference_confirmed"],
+                      cell_frames=frames[d["quantification_frames" if aggregation == "reference" else "peak_frames"]],
+                      confirmed=d["reference_confirmed"],
+                      cell_region=d["cell_region"], quantification_frames=frames[d["quantification_frames"]],
                       ranges=frames[borders], noise_exclusion_mask=d.get("noise_exclusion_mask", d["cell_mask"])[interval],
                       ref_snr_threshold=d["reference_snr_threshold"], reference_noise_floor=d["reference_noise_floor"])
         if "reference_min_height" in d:
@@ -258,10 +269,11 @@ class _TrialRun(ProcessingRun):
         elif kind == "denoise":
             traces, windows, peaks = value
             for path, result in peaks.items():
-                interval = self._windows(path, windows)
+                interval = self._windows(path, windows, params["feature_aggregation"])
                 det = windows.detected[path]
                 self._record(path).update(intensity=result["intensity"], snr=result["snr"],
                                           score=result["feature_enrichment"], feature_snr=self.feature_snr,
+                                          feature_aggregation=params["feature_aggregation"],
                                           baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                                           eic_context=traces.read(path).to_numpy(copy=False), core_slice=interval,
                                           noise_exclusion_context=det.get("noise_exclusion_mask", det["cell_mask"]),
@@ -290,7 +302,9 @@ class _TrialRun(ProcessingRun):
                             metadata={path: traces.metadata[path].iloc[interval]})
             if isinstance(value, Windows):
                 detected = dict(value.detected)
-                detected[path] = dict(detected[path], peak_frames=detected[path]["peak_frames"] - interval.start)
+                d = detected[path]
+                detected[path] = dict(d, peak_frames=d["peak_frames"] - interval.start,
+                                      window_ranges=np.asarray(d["window_ranges"], dtype=int).reshape(-1, 2) - interval.start)
                 value = replace(value, eic=small, detected=detected)
             else:
                 value = small
@@ -335,7 +349,7 @@ def run_trial(config, graph, assets=None, *, stop_at=None, progress_callback=Non
     config = replace(config, file_ranges={str(p): _bounds(p, config) for p in files})
     graph = read_workflow(deepcopy(graph), reference_mz=config.reference_mz)
     plan = execution_order(graph)
-    common = {**EIC_DEFAULTS, **{k: getattr(config, k) for k in COMMON_PARAMETERS}, **graph.get("parameters", {})}
+    common = graph_parameters(config, graph)
     if config.parallel_workers is not None:
         common["compute_threads"] = config.parallel_workers
     report = progress_callback or (lambda fraction, message: None)

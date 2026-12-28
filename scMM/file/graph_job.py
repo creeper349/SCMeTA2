@@ -7,7 +7,7 @@ from .acquisition import resolve_ms_files
 from .file_workers import FileWorkers
 from ..overlap_settings import validate_fit_settings
 from ..processing_graph import (
-    COMMON_PARAMETERS, EIC_DEFAULTS, NODE_DEFAULTS, config_json, execution_order, read_workflow,
+    COMMON_PARAMETERS, NODE_DEFAULTS, config_json, execution_order, graph_parameters, read_workflow,
     uses_compute_threads,
 )
 
@@ -65,7 +65,7 @@ def graph_output(config, graph, assets, metadata, report, *, batch):
     imported = {node["id"] for node, _ in plan if node["kind"] in {"import_spectrum", "import_mz"}}
     if missing := imported - assets.keys():
         raise ValueError(f"Select a file for each active import node: {', '.join(sorted(missing))}.")
-    common = {**EIC_DEFAULTS, **{name: getattr(config, name) for name in COMMON_PARAMETERS}, **graph.get("parameters", {})}
+    common = graph_parameters(config, graph)
     if config.parallel_workers is not None:
         common["compute_threads"] = config.parallel_workers
     with TemporaryDirectory(prefix="scmm-workflow-") as directory, ExitStack() as tasks:

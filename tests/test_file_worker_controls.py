@@ -63,11 +63,18 @@ page_data()
     def counts():
         return {n["id"]: n["parameters"].get("file_workers") for n in app.session_state.workflow_graph["nodes"]}
 
+    app.selectbox(key="workflow_selected").set_value("features").run()
+    assert not any(w.key == "workflow_node_0_features_file_mode" for w in app.selectbox)
+    app.radio[0].set_value(app.radio[0].options[2]).run()
     selector = select("features")
     assert selector.value == "off"
-    assert any("单进程" in caption.value for caption in app.caption)
     selector.set_value("manual").run()
     app.number_input(key="workflow_node_0_features_file_workers").set_value(3).run()
+    assert counts()["features"] == 3
+    app.radio[0].set_value(app.radio[0].options[1]).run()
+    assert not any(w.key == "workflow_node_0_features_file_mode" for w in app.selectbox)
+    app.radio[0].set_value(app.radio[0].options[2]).run()
+    assert select("features").value == "manual"
     assert counts()["features"] == 3
     select("reference_eic").set_value("auto").run()
     assert counts()["reference_eic"] == 0

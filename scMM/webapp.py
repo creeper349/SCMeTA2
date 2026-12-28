@@ -1362,7 +1362,10 @@ def _preview_source(st):
 
 
 def _preview_workflow_eic(st, data):
-    from scMM.processing_graph import EIC_DEFAULTS, OVERLAP_DEFAULTS, PRESET_EIC_SETTINGS, feature_eic_settings
+    from scMM.processing_graph import (
+        EIC_DEFAULTS, OVERLAP_DEFAULTS, PRESET_EIC_SETTINGS, execution_order, feature_eic_settings,
+        upgrade_pulse_settings,
+    )
 
     graph = st.session_state.get("workflow_graph")
     source_name = Path(st.session_state.get("preview_path", "")).name
@@ -1375,7 +1378,7 @@ def _preview_workflow_eic(st, data):
     saved_frames, saved_eic = {}, {}
     if graph is None and data is not None:
         processing = data.uns.get("processing", {})
-        for key in (*OVERLAP_DEFAULTS, "ppm_tol"):
+        for key in (*OVERLAP_DEFAULTS, "ppm_tol", "cell_region", "feature_aggregation", "reference_mode"):
             if key in processing:
                 value = processing[key]
                 if key == "overlap_interference_mz" and not isinstance(value, str):
@@ -1392,7 +1395,27 @@ def _preview_workflow_eic(st, data):
         if graph is None and data is not None and (saved := data.uns.get("processing_workflow")):
             graph = json.loads(saved)
         if graph is not None:
+            graph = upgrade_pulse_settings(graph)
             eic, frames = feature_eic_settings(graph)
+            plan = execution_order(graph)
+            nodes = {node["id"]: (node, inputs) for node, inputs in plan}
+            denoise, inputs = nodes[plan[-1][1]["peaks"]]
+            cells, sources = nodes[inputs["cells"]]
+
+            def setting(node, key):
+                effective = graph.get("effective_node_parameters", {}).get(node["id"], {})
+                return effective.get(key, node.get("parameters", {}).get(key, eic.get(key)))
+
+            if aggregation := setting(denoise, "feature_aggregation"):
+                eic["feature_aggregation"] = aggregation
+            if cells["kind"] == "cells":
+                eic["reference_mode"] = setting(cells, "reference_mode") or "union"
+            branches = [nodes[src][0] for src in sources.values()] if cells["kind"] == "cell_logic" else [cells]
+            regions = {setting(branch, "cell_region") for branch in branches}
+            if len(regions) > 1:
+                eic["cell_region"] = "combined"
+            elif None not in regions:
+                eic["cell_region"] = regions.pop()
             return {**EIC_DEFAULTS, **eic}, {**saved_frames, **frames}
     except (ValueError, KeyError, TypeError):
         pass
@@ -1616,7 +1639,7 @@ def _raw_spectrum(st, data, path, terminal):
     from scMM.analysis import spectrum_preview
     from scMM.i18n import tr
 
-    cell_id, frame_id = None, None
+    cell_id, frame_id, native_id = None, None, None
     scan = 0
     spectrum_path = path
     modes = ["按 MS1 扫描序号", "按原始帧号"]
@@ -1642,6 +1665,7 @@ def _raw_spectrum(st, data, path, terminal):
             else:
                 source = str(cell["source_file"])
                 frame_id = int(original_frame)
+                native_id = cell.get("native_id")
                 saved_path = st.session_state.get("preview_locations", {}).get(source)
                 saved_path = saved_path or data.uns.get("files", {}).get(source, {}).get("path", "")
                 if saved_path and Path(saved_path).is_file():
@@ -1673,8 +1697,8 @@ def _raw_spectrum(st, data, path, terminal):
             terminal,
             "读取 MS1 质谱",
             lambda progress: (
-                progress(0.2, "Loading raw-MS file"),
-                spectrum_preview(spectrum_path, scan, frame_id=frame_id, msconvert_path=None),
+                progress(0.2, "定位并读取 MS1 质谱"),
+                spectrum_preview(spectrum_path, scan, frame_id=frame_id, native_id=native_id),
             )[1],
             on_success=lambda result: st.session_state.update(preview_spectrum=(request, result)),
         )
@@ -1694,42 +1718,63 @@ def _raw_spectrum(st, data, path, terminal):
             else:
                 prefix = f"Cell {cell_id} · " if by_cell else ""
                 title = f"{prefix}{metadata['source_file']} · Frame {frame_id} · RT={rt:g} s"
+            position = data.obs_names.get_loc(cell_id) if by_cell else None
+            original = metadata.get("frame_id", frame_id)
+            if not by_cell and original is not None and data is not None and {"source_file", "frame_id"} <= set(data.obs):
+                matches = (data.obs["source_file"] == metadata["source_file"]) & (data.obs["frame_id"] == original)
+                rows = np.flatnonzero(matches.fillna(False))
+                if len(rows) == 1:
+                    position = int(rows[0])
+                    title = f"Cell {data.obs_names[position]} · {title}"
             resolution = st.session_state.spectrum_acquisition.get("resolution") or 35000.
             raw_spectrum_panel(st, subset, title, metadata.get("centroided", False), resolution,
-                               max_points, line_color, data if by_cell else None)
+                               max_points, line_color, data if position is not None else None, position,
+                               centroids=metadata.get("centroids"))
 
 
 def _raw_cells(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, ppm):
     from scMM.analysis import cell_detection_preview
-    from scMM.eic_ui import chromatogram_figure, frame_chart, lockmass_controls, reference_qc_controls
+    from scMM.eic_ui import chromatogram_figure, frame_chart, lockmass_controls, mark_confirmed_ranges, reference_qc_controls
     from scMM.processing_graph import OVERLAP_DEFAULTS
-    from scMM.workflow_ui import eic_more_settings, _reference_height_controls, _reference_height_report, reference_input
+    from scMM.workflow_ui import (
+        _field, _reference_height_controls, _reference_height_report, _reference_rule_note,
+        default_cell_region, eic_more_settings,
+        reference_input,
+    )
     from scMM.workflows import parse_reference_mz
 
     value, help_text = _parameter("preview.cell_reference", st.session_state.get("extraction_reference", "734.5929"))
     references = reference_input(st, "cell_preview_refs", value, help_text=help_text)
-    a, b, c = st.columns(3)
-    index, help_text = _choice("preview.reference_mode", ["union", "intersection"]); ref_mode = a.selectbox("Reference 组合", ["union", "intersection"], index=index, key="cell_preview_mode", help=help_text)
+    multiple = bool(references) and len(parse_reference_mz(references)) > 1
+    ref_mode = "intersection" if workflow_eic.get("reference_mode") == "intersection" else "union"
+    if multiple:
+        _reference_rule_note(st, ref_mode)
+    b, c = st.columns(2)
     value, help_text = _parameter("preview.cell_threshold", 5.0); threshold = b.number_input("Reference/基线阈值", 0.0, 10000.0, float(value), key="cell_preview_threshold", help=help_text)
     value, help_text = _parameter("preview.feature_snr", 3.0); feature_snr = c.number_input("Feature SNR", 0.0, 1000.0, float(value), key="cell_preview_snr", help=help_text)
     reference_snr, reference_floor = reference_qc_controls(st, "preview", "cell_preview")
+    a, b, c = st.columns(3)
     value, help_text = _parameter("preview.baseline_window", 51); baseline = a.number_input("基线窗口", 3, 10001, int(value), step=2, key="cell_preview_baseline", help=help_text)
     value, help_text = _parameter("preview.noise_window", 51); noise = b.number_input("噪声窗口", 3, 10001, int(value), step=2, key="cell_preview_noise", help=help_text)
     _, help_text = _parameter("preview.resolution", 35000.0); resolution = c.number_input("分辨率", 100.0, 2_000_000.0, key="cell_preview_resolution", help=help_text)
     d, e = st.columns(2)
     _, help_text = _parameter("preview.processing_mz_min", 100.0); cell_mz_min = d.number_input("预览处理 m/z 下限", 0.000001, 100000.0, key="cell_preview_mz_min", help=help_text)
     _, help_text = _parameter("preview.processing_mz_max", 1000.0); cell_mz_max = e.number_input("预览处理 m/z 上限", 0.000001, 100000.0, key="cell_preview_mz_max", help=help_text)
-    value, help_text = _parameter("data.trim_half_height", True)
-    trim_half_height = st.checkbox("按半峰高截取细胞帧", value=bool(value), key="cell_preview_half_height", help=help_text)
-    reference_height = _reference_height_controls(st, None, "cell_preview", _parameter)
+    region = workflow_eic.get("cell_region", default_cell_region(_parameter))
+    if region == "combined":
+        st.caption("各支路保留的细胞帧范围不同。请为本次单支路预览选择范围。")
+        region = default_cell_region(_parameter)
+    region = _field(st, "cell_region", region, "cell_preview_region", _parameter)
+    reference_height = _reference_height_controls(st, None, "cell_preview", _parameter, multiple=multiple)
     preview_lockmass = lockmass_controls(st, "preview_lockmass")
     cell_overlap = {name: workflow_eic[name] for name in OVERLAP_DEFAULTS}
     eic_more_settings(st, cell_overlap, "cell_preview", _parameter)
     preview_options = dict(
-        reference_mode=ref_mode, msconvert_path=None, ppm_tol=ppm,
+        reference_mode=ref_mode, msconvert_path=None, ppm_tol=ppm, frame_metadata=("rt",),
         mz_range=(cell_mz_min, cell_mz_max), resolution=resolution,
         centroid_profile=workflow_frames.get("centroid_profile"),
-        cell_signal_threshold=threshold, trim_half_height=trim_half_height,
+        cell_signal_threshold=threshold, cell_region=region,
+        feature_aggregation=workflow_eic.get("feature_aggregation", _parameter("data.feature_aggregation", "max")[0]),
         reference_height=reference_height, feature_snr_threshold=feature_snr,
         reference_snr_threshold=reference_snr, reference_noise_floor=reference_floor,
         exclude_ms2=exclude_ms2, baseline_window=baseline, noise_window=noise,
@@ -1758,10 +1803,17 @@ def _raw_cells(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, p
             _reference_height_report(st, saved[2])
         frame = saved[1]
         signals = [column for column in frame if column.startswith("m/z ")]
+        if not signals:
+            return
+        x = frame.x.to_numpy()
+        use_frames = not (np.isfinite(x).all() and np.all(np.diff(x) > 0))
+        if use_frames:
+            x = frame.index.to_numpy()
         for signal in signals:
-            figure = chromatogram_figure(frame.x, frame[signal], frame.index, frame.cell_apex,
-                                         title=f"EIC · {signal}", x_label="RT / frame",
+            figure = chromatogram_figure(x, frame[signal], frame.index, frame.cell_apex,
+                                         title=f"EIC · {signal}", x_label="原始帧号" if use_frames else "RT (s)",
                                          confirmed=frame.get("confirmed_apex"))
+            mark_confirmed_ranges(figure, x, frame.attrs.get("confirmed_ranges", []))
             frame_chart(st, figure, f"preview_cell_extraction_{signal}", path)
 
 
@@ -1834,7 +1886,9 @@ def _processed_spectrum(st, data):
                     hovertemplate="m/z=%{x:.6f}<br>intensity=%{y:.6g}<extra></extra>",
                 )
         figure.update_layout(
-            height=650,
+            height=520,
+            margin=dict(l=65, r=22, t=55, b=55),
+            legend=dict(orientation="h", x=1., xanchor="right", y=1.01, yanchor="bottom"),
             title=f"处理后叠加 MS1 谱：{selected_name}",
             xaxis_title="m/z",
             yaxis_title="Summed intensity",
@@ -1843,7 +1897,7 @@ def _processed_spectrum(st, data):
                        selected=selected if selected >= 0 else None)
         st.plotly_chart(figure, theme=None, width="stretch", key="processed_summed_spectrum_plotly",
                         config={"scrollZoom": True, "displaylogo": False})
-        _plotly_with_export(st, figure, "processed_summed_spectrum", render=False)
+        _plotly_with_export(st, figure, "processed_summed_spectrum", render=False, zoom_constrained=True)
     if data is not None:
         _saved_assessment(st, data)
         st.subheader(f"最终特征表（{data.n_vars} 个）")
