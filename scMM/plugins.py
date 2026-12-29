@@ -37,6 +37,14 @@ class Plugin:
     method_exporters: dict = field(default_factory=dict)
     module_name: str | None = None
     directory: TemporaryDirectory | None = None
+    version: str = "1"
+    workflow: dict = field(default_factory=dict)
+    archive: bytes | None = field(default=None, repr=False)
+
+    def workflow_node(self, name, run, *, inputs, output, label=None, parameters=None, version=None, preview=None):
+        from .workflow.registry import register
+
+        register(self, "node", name, run, label, parameters, version, inputs=inputs, output=output, preview=preview)
 
     def page(self, title, render):
         """Append a sidebar page. render(context) draws its contents."""
@@ -48,8 +56,12 @@ class Plugin:
             raise ValueError(f"Unknown plugin location: {page}/{under}")
         self.sections[(page, under, title)] = render
 
-    def algorithm(self, kind, name, run, *, parameters=None, scale=False):
+    def algorithm(self, kind, name, run, *, parameters=None, scale=False, label=None, version=None):
         """Add a selectable algorithm and an optional parameter rendering callback."""
+        from .workflow.registry import HOOKS, register
+
+        if any(kind in hooks for hooks in HOOKS.values()):
+            return register(self, kind, name, run, label, parameters, version)
         reserved = BUILTIN_ALGORITHMS[kind]
         if not re.fullmatch(r"[a-z][a-z0-9_]*", name) or name in reserved:
             raise ValueError(f"Unavailable algorithm name: {name}")
@@ -72,6 +84,11 @@ class Algorithm:
 class PluginRegistry:
     def __init__(self):
         self.plugins = {}
+
+    def activate(self):
+        from .workflow.registry import activate
+
+        return activate(self)
 
     def add(self, plugin):
         if not re.fullmatch(r"[a-z][a-z0-9_]*", plugin.id) or plugin.id in self.plugins:
@@ -111,8 +128,11 @@ class PluginRegistry:
             module = module_from_spec(spec)
             sys.modules[module_name] = module
             spec.loader.exec_module(module)
-            plugin = Plugin(module.PLUGIN_ID, module_name=module_name, directory=directory)
+            plugin = Plugin(module.PLUGIN_ID, module_name=module_name, directory=directory,
+                            version=str(getattr(module, "PLUGIN_VERSION", "1")))
             module.register(plugin)
+            if plugin.workflow:
+                plugin.archive = bytes(content)
             return self.add(plugin)
         except BaseException:
             self._unload_modules(module_name)

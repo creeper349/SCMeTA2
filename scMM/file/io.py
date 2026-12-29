@@ -257,6 +257,16 @@ def _targeted_peak_positions(mz, intensity, peaks, intervals, resolution, window
     return np.flatnonzero(in_range)
 
 
+def _peak_indices(intensity, prominence_ratio, distance):
+    prom = None
+    if prominence_ratio is not None:
+        maximum = np.max(intensity)
+        if maximum <= 0:
+            return np.empty(0, dtype=np.intp)
+        prom = maximum * prominence_ratio
+    return scipy.signal.find_peaks(intensity, prominence=prom, distance=distance)[0]
+
+
 def extract_peaks(
     spec: oms.MSSpectrum,
     dtype=np.float32,
@@ -298,18 +308,7 @@ def extract_peaks(
         mz = mz[order]
         intensity = intensity[order]
 
-    prom = None
-    if prominence_ratio is not None:
-        maximum = np.max(intensity)
-        if maximum <= 0:
-            return np.array([], dtype=mz_dtype), np.array([], dtype=intensity_dtype)
-        prom = maximum * prominence_ratio
-
-    peak_idx, _ = scipy.signal.find_peaks(
-        intensity,
-        prominence=prom,
-        distance=distance
-    )
+    peak_idx = _peak_indices(intensity, prominence_ratio, distance)
 
     if peak_idx.size == 0:
         return np.array([], dtype=mz_dtype), np.array([], dtype=intensity_dtype)
@@ -512,6 +511,7 @@ def align_frame(
         mz_range=None,
         overlap_settings=None,
         backend="auto",
+        algorithm_settings=None,
         **kwargs
     ):
     """Align selected spectral frames to a target m/z list.
@@ -527,7 +527,7 @@ def align_frame(
     ms_level : int, default=1
         MS level to align.
     parallel_workers : int, default=1
-        Worker threads for scan batches. Use 0 for all available logical CPUs.
+        Upper bound on scan workers. Use 0 to allow all logical CPUs.
     backend : {"auto", "native", "python"}
         Use the optional compiled kernels when available or force the original implementation.
     aggregate : {"sum", "max"}, default="max"
@@ -603,9 +603,15 @@ def align_frame(
 
     if mz_range is None:
         mz_range = (targets_sorted[0] * .99, targets_sorted[-1] * 1.01)
+    from ..workflow.algorithms import EICFrame, pick_peaks, resolve_algorithm, signal_array
+
+    eic = resolve_algorithm("eic", algorithm_settings)
+    centroid_picker = resolve_algorithm("centroid", algorithm_settings)
+    if centroid_picker and (eic or extraction_method != "centroid"):
+        raise ValueError("A frame centroid picker requires centroid matching and the built-in EIC extractor.")
     profiles = FrameProfiles(mz_range, resolution, centroid_profile, lockmass_factors)
     spectra = selected_frames(exp, ms_level=ms_level, include_ms2=include_ms2, rt_range=rt_range, frame_range=frame_range)
-    if extraction_method != "centroid":
+    if extraction_method != "centroid" or eic or centroid_picker:
         raw_centroid_peaks = None
     if out is not None or rt_range is not None or not hasattr(exp, "getNrSpectra"):
         if hasattr(exp, "iter_spectra"):
@@ -674,7 +680,15 @@ def align_frame(
         if len(overlap.columns) == n_targets:
             raw_centroid_peaks = None
 
+    distance = kwargs.get("distance", 3)
+    prominence = kwargs.get("prominence_ratio")
+    peak_method = kwargs.get("method", "centroid")
+    window_factor = kwargs.get("window_fwhm_factor", 1.0)
+    height_mode = kwargs.get("centroid_intensity_mode", "apex")
+
     def align_one(row_idx, stored_peaks, samples, unsorted):
+        if centroid_picker:
+            stored_peaks = pick_peaks(centroid_picker, *samples, resolution)
         if stored_peaks is not None:
             mz, inten = stored_peaks
         else:
@@ -682,15 +696,14 @@ def align_frame(
             if not mz.size:
                 return
             if extraction_method != "centroid":
-                if unsorted:
-                    order_by_mass = np.argsort(mz, kind="stable")
-                    mz, inten = mz[order_by_mass], inten[order_by_mass]
-                if (fast_rows and mz.dtype == np.float64 and inten.dtype == np.float32
-                        and mz.flags.c_contiguous and inten.flags.c_contiguous
+                if (fast_rows and not unsorted and _native_arrays(mz, inten)
                         and kernels.profile_eic(mz, inten, targets_sorted, order, ppm if sample_mode else 0.,
                                                 sample_mode, gaussian_sigma_fraction if sample_mode == 4 else 1.,
                                                 X[row_idx])):
                     return
+                if unsorted or (unsorted is None and np.any(mz[1:] < mz[:-1])):
+                    order_by_mass = np.argsort(mz, kind="stable")
+                    mz, inten = mz[order_by_mass], inten[order_by_mass]
                 if extraction_method == "linear":
                     X[row_idx] = np.interp(targets, mz, inten, left=0., right=0.)
                 else:
@@ -699,12 +712,9 @@ def align_frame(
                 return
             mz, inten = extract_peaks(
                 (mz, inten), dtype=dtype, mz_dtype=mz_dtype,
-                prominence_ratio=kwargs.get("prominence_ratio", None),
-                distance=kwargs.get("distance", 3),
-                method=kwargs.get("method", "centroid"),
+                prominence_ratio=prominence, distance=distance, method=peak_method,
                 resolution_200=resolution,
-                window_fwhm_factor=kwargs.get("window_fwhm_factor", 1.0),
-                centroid_intensity_mode=kwargs.get("centroid_intensity_mode", "apex"),
+                window_fwhm_factor=window_factor, centroid_intensity_mode=height_mode,
                 match_ranges=match_ranges,
                 backend=backend,
             )
@@ -810,9 +820,15 @@ def align_frame(
                         divisor = profiles.factors.get(frame_id, 1.)
                         if stored is not None and divisor != 1.:
                             stored = stored[0] / divisor, stored[1]
-                    if raw or (stored is None and (not fitting or len(overlap.columns) < n_targets)):
+                    if raw or eic or (stored is None and (not fitting or len(overlap.columns) < n_targets)):
                         samples = profiles.samples(frame_id, spec, centroid)
-                unsorted = (raw or (not centroid and extraction_method != "centroid")) and not spec.isSorted()
+                unsorted = False
+                if not centroid and (raw or eic or centroid_picker or extraction_method != "centroid"):
+                    unsorted = None if fast_rows and not (raw or eic or centroid_picker) else not spec.isSorted()
+                if samples is not None and (eic or centroid_picker) and unsorted:
+                    permutation = np.argsort(samples[0], kind="stable")
+                    samples = samples[0][permutation], samples[1][permutation]
+                    unsorted = False
             except Exception as error:
                 if hasattr(error, "add_note"):
                     error.add_note(f"EIC ({extraction_method}) · frame_id={frame_id} · {spec.getNativeID()}")
@@ -825,7 +841,7 @@ def align_frame(
             if inline is not None:
                 X[i] = inline[frame]
                 return
-            if not fitting or len(overlap.columns) < n_targets:
+            if not eic and (not fitting or len(overlap.columns) < n_targets):
                 align_one(i, stored, samples, unsorted)
             if fitting:
                 mz, signal = samples if raw else (None, None)
@@ -839,16 +855,73 @@ def align_frame(
             raise
 
     workers = worker_count(parallel_workers)
+    batched = fast_rows and inline is None and not (fitting or eic or centroid_picker)
+    fused = (batched and extraction_method == "centroid" and peak_method == "centroid"
+             and height_mode in ("apex", "sum") and np.isfinite(resolution) and resolution > 0
+             and np.isfinite(window_factor) and (centroid_match == "nearest" or aggregate == "max"))
+    stored_batch = (batched and raw_centroid_peaks is not None and capacity > 64
+                    and (centroid_match == "nearest" or aggregate == "max"))
+    sample_batch = batched and extraction_method != "centroid"
+    use_batch = stored_batch or sample_batch
+    if batched and (capacity <= 64 or n_targets < 8):
+        workers = 1
+
+    def prepare_row(row):
+        samples = row[3]
+        if samples is None or not _native_arrays(*samples):
+            return None
+        mz, signal = samples
+        intensity = kernels.prepare_centroid(mz, signal)
+        if intensity is None:
+            return None
+        try:
+            return mz, intensity, _peak_indices(intensity, prominence, distance)
+        except Exception as error:
+            if hasattr(error, "add_note"):
+                error.add_note(f"EIC (centroid) · frame_id={row[1]} · {native_ids[row[0]]}")
+            raise
+
+    def match_centroids(batch, prepared, missing=None):
+        start, end = batch[0][0], batch[-1][0] + 1
+        fallback = kernels.centroid_eic(prepared, targets_sorted, order, ppm, resolution, window_factor,
+                                        height_mode == "sum", centroid_match == "legacy_max", X[start:end])
+        if missing is not None:
+            missing = set(missing)
+            fallback = [i for i in fallback if i in missing]
+        for index in fallback:
+            align_row(batch[index])
+        return end
+
     step = max(capacity // 100, 1)
-    if workers == 1 or inline is not None:
+    if eic:
+        def extract_batch(batch):
+            start, end = batch[0][0], batch[-1][0] + 1
+            frames = tuple(EICFrame(i, rt_list[row], *samples) for row, i, _, samples, _, _ in batch)
+            X[start:end] = signal_array("eic", eic(frames, targets, ppm=ppm), (len(frames), n_targets))
+            if fitting:
+                for row in batch:
+                    align_row(row)
+            return end
+
+        for done in ordered_map(extract_batch, batches(frame_rows(), 24), workers):
+            if progress_callback is not None:
+                progress_callback(done / capacity)
+    elif fused and raw_centroid_peaks is None:
+        # Keep SciPy peak detection on the producer. Only the native batch runs off-thread.
+        workers = min(workers, 2) if n_targets >= 64 and capacity > 128 else 1
+        prepared = ((batch, [prepare_row(row) for row in batch]) for batch in batches(frame_rows(), 64))
+        for done in ordered_map(lambda pair: match_centroids(*pair), prepared, workers):
+            if progress_callback is not None:
+                progress_callback(done / capacity)
+    elif inline is not None or (workers == 1 and not use_batch):
         for row in frame_rows():
             if progress_callback is not None and row[0] % step == 0:
                 progress_callback(row[0] / capacity)
             align_row(row)
     else:
-        mode = -1 if extraction_method == "centroid" else sample_mode
-        use_batch = (fast_rows and hasattr(kernels, "ScanBatch") and not fitting
-                     and (mode >= 0 or (centroid_match == "nearest" and raw_centroid_peaks is not None)))
+        mode = sample_mode
+        if extraction_method == "centroid":
+            mode = -1 if centroid_match == "nearest" else -2
 
         def pair(row):
             peaks = row[2] if mode < 0 else row[3]
@@ -862,6 +935,12 @@ def align_frame(
                 scans = kernels.ScanBatch(pair(row) for row in batch)
                 fallback = scans.eic(targets_sorted, order, ppm if mode else 0., mode,
                                      gaussian_sigma_fraction if mode == 4 else 1., X[start:end])
+                if fused and fallback:
+                    # Missing file centroids can be interspersed with stored rows.
+                    prepared = [None] * len(batch)
+                    for index in fallback:
+                        prepared[index] = prepare_row(batch[index])
+                    return match_centroids(batch, prepared, fallback)
                 for index in fallback:
                     align_row(batch[index])
             else:

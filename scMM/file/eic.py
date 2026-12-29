@@ -12,7 +12,9 @@ from ..processing_graph import OVERLAP_DEFAULTS
 
 def align_file_eic(path, experiment, targets, ppm, *, resolution, settings, **selection):
     """Apply the same extraction parameters to a workflow or a fresh preview."""
-    reuse = settings["reuse_file_centroids"]
+    from ..workflow.algorithms import use_centroid_table
+
+    reuse = use_centroid_table(settings)
     native = reuse and settings["extraction_method"] == "centroid" and Path(path).suffix.lower() == ".raw"
     cached = getattr(experiment, "centroid_peaks", None) if native else None
     with (open_thermo_centroids(path) if native and cached is None else nullcontext(cached)) as peaks:
@@ -23,7 +25,7 @@ def align_file_eic(path, experiment, targets, ppm, *, resolution, settings, **se
             gaussian_sigma_fraction=settings["gaussian_sigma_fraction"], centroid_match=settings["centroid_match"],
             centroid_intensity_mode=settings["centroid_intensity_mode"], reuse_file_centroids=reuse,
             **{name: settings[name] for name in OVERLAP_DEFAULTS if name in settings},
-            raw_centroid_peaks=peaks, **selection,
+            raw_centroid_peaks=peaks, algorithm_settings=settings, **selection,
         )
 
 
@@ -62,7 +64,11 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
         reference_columns = np.arange(len(cols), len(cols) + len(refs))
         values = np.column_stack((values, reference_trace.to_numpy(copy=False)[np.ix_(rows, refs)]))
         ids = np.concatenate((ids, np.full(len(refs), "")))
-        local_mz = np.concatenate((local_mz, np.asarray(reference_trace.columns[refs], dtype=float)))
+        if "reference_signals" in detection:
+            masses = detection["reference_mz_matched"]
+        else:
+            masses = np.asarray(reference_trace.columns[refs], dtype=float)
+        local_mz = np.concatenate((local_mz, masses))
     ncols = values.shape[1]
     if shared_axis and len(cols) < matrix.shape[1]:
         # Match the original storage decision on the full shared axis without copying it.
@@ -81,6 +87,8 @@ def extraction_preview(frame_data, rt_seconds, detection, source_file, *, shared
                    confirmed_apex=confirmed_apex[rows],
                    feature_ids=ids, local_mz=local_mz,
                    reference_columns=reference_columns, intensity=values)
+    if "reference_signals" in detection:
+        preview["reference_labels"] = np.asarray([s["label"] for s in detection["reference_signals"]], dtype=str)
     if "labeled_mask" in detection:
         preview["cell_window_id"] = np.asarray(detection["labeled_mask"])[rows].astype(np.int32, copy=False)
     if tic is not None:

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .processing_graph import execution_order
+from .processing_graph import execution_order, feature_path
 
 
 @lru_cache(maxsize=1)
@@ -19,9 +19,7 @@ def ion_library():
 
 def filter_nodes(graph):
     plan = execution_order(graph)
-    output, wires = plan[-1]
-    denoise = next(node for node, _ in plan if node["id"] == wires["peaks"])
-    return denoise, output
+    return feature_path(plan)[0], plan[-1][0]
 
 
 def thresholds(graph):
@@ -46,6 +44,7 @@ def match_ions(record, ions, ppm):
     """Match controls before feature filtering. Count each measured peak once."""
     mz = np.asarray(record["mz"], dtype=float)
     refs = np.asarray(record.get("ref_mz", []), dtype=float)
+    refs = refs[np.isfinite(refs)]
     lower, upper = record.get("mz_range", (0.0, np.inf))
     polarity = record.get("polarity")
     rows = []
@@ -164,9 +163,10 @@ def event_controls(record, marks):
 
 def detections(record, snr_min):
     from .util.peak import zero_fraction
+    from .workflow.algorithms import detection_mask
 
     snr = record["snr"]
-    passed = snr >= snr_min
+    passed = detection_mask(record["intensity"], snr, snr_min, record)
     valid = np.isfinite(snr)
     zeros = zero_fraction(passed & (record["intensity"] != 0), None if valid.all() else valid,
                           record.get("confirmed"))
@@ -302,8 +302,9 @@ def evaluate(record, ions, ppm, settings, marks=None, *, sparse_limit=3, include
         cells["min"] = pd.Series(record["rt"], index=record["frames"]).reindex(cells.frame).to_numpy() / 60
     if "ref_snr" in record:
         for i, mass in enumerate(record["ref_mz"]):
-            cells[f"Ref SNR {mass:.6f}"] = record["ref_snr"][:, i]
-            if len(n):
+            label = record["ref_labels"][i] if "ref_labels" in record else f"{mass:.6f}"
+            cells[f"Ref SNR {label}"] = record["ref_snr"][:, i]
+            if len(n) and np.isfinite(mass):
                 j = int(np.argmin(abs(features.mz.to_numpy() - mass)))
                 if abs(features.mz.iloc[j] - mass) <= mass * record.get("ppm_tol", ppm) * 1e-6:
                     cells[f"Quant SNR {features.mz.iloc[j]:.6f}"] = record["snr"][:, j]

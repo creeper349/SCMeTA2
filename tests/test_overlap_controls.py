@@ -73,9 +73,9 @@ st.session_state.ui_language = "en"
 page_data()
 """, default_timeout=30).run()
     app.radio[0].set_value(app.radio[0].options[1]).run()
-    ref = "workflow_node_0_reference_eic_"
+    ref = "workflow_node_0_reference_"
     feat = "workflow_node_0_features_"
-    app.selectbox(key="workflow_selected").set_value("reference_eic").run()
+    app.selectbox(key="workflow_selected").set_value("reference").run()
     panel = next(p for p in app.get("popover") if p.key == ref + "more_settings")
     assert not panel.proto.popover.open
     assert not panel.checkbox(key=ref + "overlap_deconvolution").value
@@ -106,7 +106,7 @@ page_data()
     assert params["overlap_center_offset_ppm"] == -.5
     assert params["overlap_baseline"] == "linear"
     assert params["overlap_interference_mz"] == ""
-    app.selectbox(key="workflow_selected").set_value("reference_eic").run()
+    app.selectbox(key="workflow_selected").set_value("reference").run()
     assert not app.exception
     assert app.text_input(key=ref + "overlap_interference_mz").value == "760.63157"
     assert app.number_input(key=ref + "overlap_distance_fwhm").value == 2.0

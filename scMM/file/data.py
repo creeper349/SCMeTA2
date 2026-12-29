@@ -633,10 +633,13 @@ class CyESIData(AnnData):
         )
         cell_df.columns = var.index
 
+        physical = np.isfinite(result["reference_mz_matched"])
+        if "reference_signals" in result:
+            reference_mz = [s["mz"] for s in result["reference_signals"] if "mz" in s]
         processing = {
             "reference_mz_requested": np.atleast_1d(reference_mz).astype(float).tolist(),
-            "reference_mz_matched": result["reference_mz_matched"].astype(float).tolist(),
-            "reference_ppm_error": result["reference_ppm_error"].astype(float).tolist(),
+            "reference_mz_matched": result["reference_mz_matched"][physical].astype(float).tolist(),
+            "reference_ppm_error": result["reference_ppm_error"][physical].astype(float).tolist(),
             "reference_mode": reference_mode,
             "cell_region": result.get("cell_region", "half_height"),
             "feature_aggregation": aggregation,
@@ -783,6 +786,7 @@ class CyESIData(AnnData):
                 summed,
                 snr_threshold=ms_peak_snr_threshold,
                 stat_workers=threads["candidates"],
+                backend=backend,
                 dtype=dtype,
             )
             mz_list, _ = extract_peaks(
@@ -1034,6 +1038,7 @@ class CyESIData(AnnData):
                 shared,
                 snr_threshold=ms_peak_snr_threshold,
                 stat_workers=threads["candidates"],
+                backend=backend,
                 dtype=dtype,
             )
             mz_list, _ = extract_peaks(

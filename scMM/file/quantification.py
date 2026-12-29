@@ -22,7 +22,7 @@ def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fract
         feature_aggregation=params.get("feature_aggregation", "max"),
         baseline_window=params["baseline_window"], noise_window=params["noise_window"],
         feature_block_size=params["feature_block_size"], show_progress=False,
-        parallel_workers=parallel_workers, backend=backend,
+        parallel_workers=parallel_workers, backend=backend, algorithm_settings=params,
         progress_callback=lambda fraction, message: report(fraction, f"{path.name} · {message}"),
     )
     if params.get("_trial"):
@@ -30,4 +30,5 @@ def quantify_file(path, item, index, mz, detection, refs, params, max_zero_fract
     # Detection metadata already lives in the coordinator.
     scope = {"reference_confirmed": detection.get("reference_confirmed")}
     return quantify_cell_features(data, scope, peaks, params["feature_snr"], max_zero_fraction,
+                                  algorithm_settings=params,
                                   feature_enrichment_min=params.get("feature_enrichment_min", 0.1))

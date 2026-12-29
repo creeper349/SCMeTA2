@@ -6,16 +6,18 @@ from scMM.ui_layout import section
 from scMM.util.constants import DEFAULT_REFERENCE_NOISE_FLOOR
 
 
-def reference_qc_controls(st, namespace, prefix):
+def reference_qc_controls(st, namespace, prefix, settings=None):
     from scMM.i18n import tr
     from scMM.webapp import _parameter
 
     a, b = st.columns(2)
+    settings = settings or {}
     value, help_text = _parameter(f"{namespace}.reference_snr", None)
-    snr = a.number_input("参考离子最低 SNR", min_value=0.0, value=None if value is None else float(value),
+    value = settings.get("reference_snr_threshold", value)
+    snr = a.number_input("参考信号最低 SNR", min_value=0.0, value=None if value is None else float(value),
                          placeholder=tr("沿用特征 SNR 阈值"), key=f"{prefix}_reference_snr", help=help_text)
     value, help_text = _parameter(f"{namespace}.reference_noise_floor", DEFAULT_REFERENCE_NOISE_FLOOR)
-    floor = b.number_input("参考离子最小噪声", min_value=0.000001, value=float(value), format="%.6g",
+    floor = b.number_input("参考信号最小噪声", min_value=0.000001, value=float(settings.get("reference_noise_floor", value)), format="%.6g",
                            key=f"{prefix}_reference_noise_floor", help=help_text)
     return snr, floor
 
@@ -194,7 +196,7 @@ def processed_eic_panel(st, data, *, chromatogram=False):
     if not chromatogram and n:
         if "confirmed_apex" in preview:
             n_confirmed = int(np.count_nonzero(preview["confirmed_apex"]))
-            st.caption(f"当前预览中有 {n_confirmed} 个事件通过参考离子判定，{n - n_confirmed} 个为低置信度候选。")
+            st.caption(f"当前预览中有 {n_confirmed} 个事件通过参考信号判定，{n - n_confirmed} 个为低置信度候选。")
             st.caption("阴影为候选窗口，橙色叉号为参考峰未达标的候选帧。")
         else:
             st.caption("阴影为细胞检测窗口，叉号为写入结果的细胞帧。切换特征可查看同一帧上的强度。")
@@ -204,7 +206,7 @@ def processed_eic_panel(st, data, *, chromatogram=False):
     key = st.selectbox("EIC 特征名称使用的 var 字段", keys, index=keys.index(prefs["var"]) if prefs.get("var") in keys else 0,
                        key="chrom_var_key" if chromatogram else "eic_var_key")
     prefs["var"] = key
-    names = {f"ref:{i}": f"Reference · m/z {preview['local_mz'][i]:.7f}" for i in preview["reference_columns"]}
+    names = _reference_names(preview)
     refs = list(names)
     feature_ids = np.asarray(preview["feature_ids"], dtype=str)
     # Always use captured local columns for matching; labels can be edited after extraction.
@@ -233,6 +235,13 @@ def processed_eic_panel(st, data, *, chromatogram=False):
         _cell_records(st, data, preview)
 
 
+def _reference_names(preview):
+    labels = preview.get("reference_labels")
+    if labels is None:
+        labels = [f"m/z {preview['local_mz'][i]:.7f}" for i in preview["reference_columns"]]
+    return {f"ref:{i}": f"Reference · {label}" for i, label in zip(preview["reference_columns"], labels)}
+
+
 def _cell_records(st, data, preview):
     obs = data.obs
     if "frame_id" not in obs:
@@ -244,7 +253,7 @@ def _cell_records(st, data, preview):
     fields = [name for name in fields if name in obs]
     fields.extend(name for name in obs if name.startswith("reference_peak_"))
     if mask.any():
-        st.markdown("#### 细胞窗口与参考离子")
+        st.markdown("#### 细胞窗口与参考信号")
         st.dataframe(obs.loc[mask, fields], height=min(300, 41 + int(mask.sum()) * 35), width="stretch")
 
 

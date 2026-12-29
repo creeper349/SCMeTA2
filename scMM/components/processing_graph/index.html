@@ -79,7 +79,12 @@ button:hover { background: var(--header); }
   function nodeLabel(node, type) {
     let label = node.id === 'reference_eic' ? data.labels.referenceEic
       : node.id === 'features' ? data.labels.featureEic : type.label;
-    if (node.kind === 'reference_mz' && node.parameters?.reference_mz != null)
+    if (node.kind === 'reference_signal' && node.parameters?.algorithms?.reference_signal)
+      label += ' · ' + node.parameters.algorithms.reference_signal.id;
+    else if (node.kind === 'reference_signal' && node.parameters?.signal_kind === 'tic') label += ' · TIC';
+    else if (node.kind === 'reference_signal' && node.parameters?.signal_kind === 'range_eic')
+      label += ' · ' + node.parameters.range_min + '–' + node.parameters.range_max;
+    else if (['reference_mz','reference_signal'].includes(node.kind) && node.parameters?.reference_mz != null)
       label += ' · ' + node.parameters.reference_mz;
     if (node.kind === 'target_merge' || node.kind === 'cell_logic')
       label += ' · ' + (node.parameters?.mass_expression ? data.labels.massExpression : node.parameters?.logic_operation || 'OR');
@@ -138,8 +143,8 @@ button:hover { background: var(--header); }
   }
 
   function accepts(port) {
-    return pending && pending.key !== port.key && pending.type === port.type
-      && (port.kind !== 'cell_logic' || pending.kind === 'cells');
+    return pending && pending.key !== port.key && (pending.type === port.type
+      || (port.kind === 'cells' && pending.type === 'signal'));
   }
 
   function highlight(point) {

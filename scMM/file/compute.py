@@ -4,6 +4,12 @@ from functools import lru_cache
 from ..util.parallel import worker_count
 
 
+def prefer_inline(denoise, features):
+    mode = denoise["denoise_execution"]
+    return mode == "inline" or (mode == "auto" and
+                               (features["compute_threads"] != 1 or denoise["compute_threads"] != 1))
+
+
 @lru_cache(maxsize=1)
 def _cores():
     try:

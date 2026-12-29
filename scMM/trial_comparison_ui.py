@@ -130,7 +130,7 @@ def _scan_fields(st, draft, mode):
             options,
             format_func=_label,
             key=key + "_x",
-            index=options.index(saved.get("x", options[0])),
+            index=options.index(saved["x"]) if saved.get("x") in options else 0,
         )
         saved["x"] = x
         if x in available:
@@ -139,7 +139,7 @@ def _scan_fields(st, draft, mode):
                 "流程节点",
                 available[x],
                 key=node_key,
-                index=available[x].index(saved.get(node_key, available[x][0])),
+                index=available[x].index(saved[node_key]) if saved.get(node_key) in available[x] else 0,
             )
             saved[node_key] = nodes
         else:
@@ -164,7 +164,7 @@ def _scan_fields(st, draft, mode):
     else:
         fields, boxes = list(FAST), st.columns(3)
     if "snr" in fields and len(fields) == 1 and uses_feature_snr(graph):
-        linked = st.checkbox("同步改变参考离子 SNR", value=saved.get("linked", False), key=key + "_linked")
+        linked = st.checkbox("同步改变参考信号 SNR", value=saved.get("linked", False), key=key + "_linked")
         saved["linked"] = linked
     limits = _limits(draft, saved) if not nodes and not linked else {}
     suggested = {}
@@ -209,7 +209,7 @@ def _scan_fields(st, draft, mode):
     if "snr" in fields and not linked and uses_feature_snr(graph):
         st.caption(
             tr(
-                "比较时固定细胞窗口。应用不同 Feature SNR 时，关联的参考离子 SNR 将固定为本次试算值 {0}。"
+                "比较时固定细胞窗口。应用不同 Feature SNR 时，关联的参考信号 SNR 将固定为本次试算值 {0}。"
             ).format(f"{thresholds(graph)[0]:g}")
         )
     return fields, nodes, linked, values

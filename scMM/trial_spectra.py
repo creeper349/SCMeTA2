@@ -63,6 +63,7 @@ def _diagnostics(record, columns):
         data,
         windows,
         reference_indices=[k for k, i in enumerate(matched) if i is not None],
+        algorithm_settings=record,
         baseline_window=int(record.get("baseline_window", 51)),
         noise_window=int(record.get("noise_window", 51)),
         show_progress=False,
@@ -76,6 +77,12 @@ def _diagnostics(record, columns):
         else:
             diagnostics[j] = peaks["baseline"][interval, k], peaks["feature_noise"][interval, k]
     return diagnostics
+
+
+def _ref_label(record, index):
+    if "ref_labels" in record:
+        return record["ref_labels"][index]
+    return f"{record['ref_mz'][index]:.6f}"
 
 
 def _signals(record, selected):
@@ -92,7 +99,7 @@ def _signals(record, selected):
                 return record[key][:, column] if key in record else None
 
             yield (
-                f"Ref {record['ref_mz'][j]:.6f}",
+                f"Ref {_ref_label(record, j)}",
                 ref("ref_eic"),
                 ref("ref_baseline"),
                 ref("ref_noise"),
@@ -275,7 +282,7 @@ def _frame_details(record, signals, selected, frame):
                     quantity = {"max": "窗口最大净强度", "sum": "窗口净强度总和", "reference": "参考帧净强度"}
                     item[quantity[aggregation]] = record["intensity"][event[0], j]
             if name.startswith("r") and "ref_ratio" in record:
-                item["参考离子比值"] = record["ref_ratio"][row, j]
+                item["参考信号与基线比值"] = record["ref_ratio"][row, j]
             if name.startswith("f") and "score" in record:
                 item["S"] = record["score"][j]
         rows.append(item)
@@ -373,9 +380,9 @@ def _chart(st, fig, key, on_pick, *, masses=False, redraw=None):
 
 
 def _choices(record):
-    options = {"tic": "TIC"} if len(record.get("tic", ())) else {}
+    options = {"tic": "TIC"} if len(record.get("tic", ())) and "TIC" not in record.get("ref_labels", []) else {}
     if "ref_eic" in record:
-        options.update({f"r{i}": f"{tr('参考离子')} · {mz:.6f}" for i, mz in enumerate(record["ref_mz"])})
+        options.update({f"r{i}": f"{tr('参考信号')} · {_ref_label(record, i)}" for i in range(len(record["ref_mz"]))})
     if "eic" in record:
         options.update({f"f{i}": f"m/z {mz:.6f}" for i, mz in enumerate(record["mz"])})
     return options
@@ -426,10 +433,14 @@ def render_trial_spectra(st, path, record, graph, *, key="trial", focus_mz=None,
                 state[traces_key] = picked
 
     def selected_mz():
-        name = next((name for name in reversed(state[traces_key]) if name != "tic"), None)
-        if name:
+        for name in reversed(state[traces_key]):
+            if name == "tic":
+                continue
             axis = "mz" if name.startswith("f") else "ref_mz"
-            state[target_key] = float(record[axis][int(name[1:])])
+            mass = float(record[axis][int(name[1:])])
+            if np.isfinite(mass):
+                state[target_key] = mass
+                break
 
     def set_frame(frame):
         state[frame_key] = int(frame)

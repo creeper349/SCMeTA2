@@ -11,32 +11,41 @@ def reference_limits(path, data, refs, settings, ppm, *, native_ids=None, factor
     mode, value, overrides = reference_height_settings(settings)
     if mode == "off":
         return None, {}
-    refs = np.atleast_1d(np.asarray(refs, dtype=float))
-    columns, _, matched = reference_matches(np.asarray(data.columns), refs, ppm)
-    if not matched.all():
-        raise ValueError(f"{Path(path).name}: reference m/z outside EIC matching tolerance: {refs[~matched].tolist()}.")
+    if refs is None:
+        if mode == "noise":
+            return None, {}
+        columns = np.arange(data.shape[1])
+        channels = [{"label": str(name)} for name in data.columns]
+    else:
+        refs = np.atleast_1d(np.asarray(refs, dtype=float))
+        columns, _, matched = reference_matches(np.asarray(data.columns), refs, ppm)
+        if not matched.all():
+            raise ValueError(f"{Path(path).name}: reference m/z outside EIC matching tolerance: {refs[~matched].tolist()}.")
+        channels = [{"mz": float(mz)} for mz in refs]
     if mode in ("quantile", "noise"):
         signal = data.iloc[:, columns].to_numpy(dtype=float)
         positive = np.isfinite(signal) & (signal > 0)
         if mode == "noise":
             return _noise_limits(path, data.index, refs, positive, value, ppm, native_ids, factors)
-        limits = np.zeros(len(refs))
+        limits = np.zeros(len(channels))
         records = {}
-        for i, mz in enumerate(refs):
+        for i, channel in enumerate(channels):
             values = signal[positive[:, i], i]
             if values.size:
                 limits[i] = np.quantile(values, value)
-            records[str(i)] = dict(mz=float(mz), source=mode, minimum=float(limits[i]),
+            records[str(i)] = dict(**channel, source=mode, minimum=float(limits[i]),
                                    quantile=value, positive_frames=len(values))
         return limits, records
 
     limits, records = [], {}
-    for i, mz in enumerate(refs):
+    for i, channel in enumerate(channels):
+        mz = channel.get("mz", np.nan)
         cutoff = next((h for mass, h in overrides.items() if abs(mass - mz) <= 5e-7), value)
         if cutoff is None:
-            raise ValueError(f"{Path(path).name}: m/z {mz:g} — Enter a minimum peak height.")
+            label = channel.get("label", f"m/z {mz:g}")
+            raise ValueError(f"{Path(path).name}: {label} — Enter a minimum peak height.")
         limits.append(float(cutoff))
-        records[str(i)] = dict(mz=float(mz), minimum=float(cutoff), source=mode)
+        records[str(i)] = dict(**channel, minimum=float(cutoff), source=mode)
     return np.asarray(limits), records
 
 
@@ -78,5 +87,6 @@ def height_message(report):
         if rec["source"] == "noise":
             message += f" · m/z {rec['mz']:g} 噪声 × {rec['multiplier']:g}"
         elif rec["source"] == "quantile":
-            message += f" · m/z {rec['mz']:g} P{rec['quantile']*100:g} = {rec['minimum']:.6g}"
+            label = rec.get("label") or f"m/z {rec['mz']:g}"
+            message += f" · {label} P{rec['quantile']*100:g} = {rec['minimum']:.6g}"
     return message

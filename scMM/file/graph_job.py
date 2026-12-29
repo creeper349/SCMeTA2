@@ -28,7 +28,7 @@ def _start_workers(workers, plan, files, common, *, batch):
         return
     nodes = {node["id"]: node for node, _ in plan}
     for node, wires in plan:
-        if node["kind"] not in {"eic", "sum_spectra", "sum_file_spectra"}:
+        if node["kind"] not in {"eic", "reference_signal", "sum_spectra", "sum_file_spectra"}:
             continue
         params = {**NODE_DEFAULTS, **common, **node.get("parameters", {})}
         if params["file_workers"] != 1:
@@ -50,11 +50,15 @@ def _warm_libraries():
 
 @contextmanager
 def graph_output(config, graph, assets, metadata, report, *, batch):
+    from ..workflow.registry import describe, packages, verify
+
     graph = read_workflow(graph, reference_mz=config.reference_mz)
     plan = execution_order(graph)
+    verify(plan, graph)
+    graph = describe(graph)
     for node, _ in plan:
         params = node.get("parameters", {})
-        if node["kind"] == "eic" and params.get("overlap_deconvolution"):
+        if node["kind"] in {"eic", "reference_signal"} and params.get("signal_kind", "single_mz") == "single_mz" and params.get("overlap_deconvolution"):
             try:
                 validate_fit_settings(params)
             except ValueError as exc:
@@ -70,6 +74,8 @@ def graph_output(config, graph, assets, metadata, report, *, batch):
         common["compute_threads"] = config.parallel_workers
     with TemporaryDirectory(prefix="scmm-workflow-") as directory, ExitStack() as tasks:
         workers = FileWorkers(config, Path(directory))
+        if batch and any(n.get("parameters", {}).get("file_workers", 1) != 1 for n, _ in plan):
+            workers.archives = packages(n for n, _ in plan)
         try:
             _start_workers(workers, plan, files, common, batch=batch)
             from .graph_processing import ProcessingRun, _execute_plan

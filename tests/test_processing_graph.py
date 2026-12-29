@@ -430,7 +430,7 @@ page_data()
     app.selectbox(key="workflow_template_choice").set_value("cells").run()
     app.button(key="workflow_apply_template").click().run()
     graph = workflow_template("cells")
-    assert app.session_state.workflow_graph["connections"] == graph["connections"]
+    assert app.session_state.workflow_graph["connections"] == workflow_template("cells", modern=True)["connections"]
     assert app.session_state.workflow_graph["name"] == graph["name"]
     next(node for node in graph["nodes"] if node["id"] == "reference_eic")["parameters"] = {
         "ppm_tol": 2., "extraction_method": "window", "window_reduction": "gaussian", "gaussian_sigma_fraction": .3,

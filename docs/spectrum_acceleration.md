@@ -84,7 +84,7 @@ scmm process sample.mzML result.h5ad --reference-mz 758.5694 --threads 4 --seria
 
 对应的 Python 调用为 `CyESIData.load_from_file("sample.mzML", [758.5694], parallel_workers=4, serial_steps=("candidates", "denoise"))`。可选阶段包括 `spectrum`（叠谱）、`candidates`（候选 m/z）、`eic`（EIC 提取）和 `denoise`（降噪）。命令行的 `--threads` 和无流程图调用的 `parallel_workers` 省略时自动分配，显式传入 1 为单线程，0 沿用原有的全部逻辑 CPU 模式。
 
-`ProcessingConfig`、`CyESIData.load_from_file`、`load_from_filelist`、`sum_spec`、`align_frame` 和 `extract_peaks` 均接受 `backend`。命令行 `process` 使用 `--backend`。可选值如下。
+`ProcessingConfig`、`CyESIData.load_from_file`、`load_from_filelist`、`sum_spec`、`align_frame`、`extract_peaks` 和 `filter_spectrum` 均接受 `backend`。命令行 `process` 使用 `--backend`。可选值如下。
 
 | 值 | 行为 |
 | --- | --- |
@@ -113,6 +113,19 @@ $python = '.\.scmm-env\python.exe'
 
 也可以用 Zig 的 C 编译器代替 MSVC。将第二条构建命令换成 `& $python scripts/build_spectra.py --zig 'C:\tools\zig\zig.exe'`，按本机路径调整。Windows x64 实测使用 Cython 3.2.9 和 Zig 0.14.1。切换 Python 次版本或修改 `.pyx`、`.pxi`、`.h` 后重新编译。源码分发包包含构建脚本和源码，二进制扩展按平台单独生成。
 
+## EIC 和候选峰筛选
+
+线程数控制每个文件的计算并发上限。内置算法根据帧数和目标数选择执行方式，单独设置的文件并行和 RAW 解码并行继续生效。
+
+| 任务 | 处理方式 |
+|---|---|
+| 从 Profile 重算质心 | 每批最多 64 帧。SciPy 定位峰顶，Cython 在同一次调用中完成候选峰选择、峰谷划分、质心计算与匹配。至少 64 个目标且超过 128 帧时，可让峰顶定位与原生匹配流水执行，最多两个匹配工作线程。其余情况在当前线程计算。 |
+| 复用文件质心表 | 最近质心匹配和按峰分配取最大值都支持分批计算。仅对缺少质心表的帧重新计算。 |
+| 窗口提取和直接插值 | 一次遍历检查采样点顺序及有效性。少于 8 个目标或总帧数上限不超过 64 时使用单线程。 |
+| 叠加谱筛峰 | Cython 维护滑动窗口内的有序残差，计算中位绝对偏差（MAD）。两端按实际可用点数计算，基线分位数、噪声系数与 SNR 阈值沿用原方法。 |
+
+当一帧内目标数少于峰顶数时，质心匹配先用采样窗口筛选可能命中的峰。计算峰谷边界时保留相邻峰信息。目标密集时直接计算该帧的质心。两条路径使用相同的峰宽、峰高或积分方式、ppm 容差和匹配规则。m/z 和质心计算采用双精度，默认 EIC 强度矩阵采用单精度。
+
 ## 数值与测试
 
 - 叠谱在 C 循环中沿公共质量轴插值，直接累加到各文件的双精度缓冲区。乱序、重复和非有限采样点按原规则处理。
@@ -120,4 +133,4 @@ $python = '.\.scmm-env\python.exe'
 - 窗口提取和直接插值共用有序目标搜索。重叠峰拆分复用相同网格的拟合模板，仍使用原拟合模型、阈值与未解析标记。
 - 每个工作进程负责一个文件，保留完整时间序列。工作进程按文件写入各自的 EIC 临时数组，主进程按输入顺序合并结果并写出 H5AD。
 
-安装 pytest 后，运行 `& $python -m pytest -q tests/test_spectrum_acceleration.py tests/test_accel_centroids.py tests/test_accel_overlap.py tests/test_file_workers.py tests/test_processing_job.py`。未编译时依赖原生组件的用例自动跳过。
+安装 pytest 后，运行 `& $python -m pytest -q tests/test_spectrum_acceleration.py tests/test_native_centroid_fusion.py tests/test_eic_checks.py tests/test_spectrum_mad.py tests/test_accel_centroids.py tests/test_accel_overlap.py tests/test_file_workers.py tests/test_processing_job.py`。未编译时依赖原生组件的用例自动跳过。

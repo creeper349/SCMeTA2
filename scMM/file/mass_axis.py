@@ -75,7 +75,7 @@ def resolve_mass_axis(axis, mz_range, *, dtype, snr, resolution, prominence_rati
     spectrum = oms.MSSpectrum()
     spectrum.setMSLevel(1)
     spectrum.set_peaks((masses, intensities))
-    filtered = filter_spectrum(spectrum, snr_threshold=snr, dtype=dtype, stat_workers=stat_workers)
+    filtered = filter_spectrum(spectrum, snr_threshold=snr, dtype=dtype, stat_workers=stat_workers, backend=backend)
     peaks, _ = extract_peaks(filtered, dtype=dtype, mz_dtype=np.float64, prominence_ratio=prominence_ratio,
                              distance=distance, resolution_200=resolution, backend=backend)
     if not len(peaks):

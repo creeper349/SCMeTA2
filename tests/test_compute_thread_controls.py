@@ -58,7 +58,7 @@ page_data()
     def settings(node):
         return next(n["parameters"] for n in app.session_state.workflow_graph["nodes"] if n["id"] == node)
 
-    for node in ("reference_eic", "spectrum", "candidates", "features", "denoise"):
+    for node in ("reference", "spectrum", "candidates", "features", "denoise"):
         assert settings(node)["compute_threads"] == 0
     assert select("features").value
     app.selectbox(key="workflow_node_0_features_thread_mode").set_value("manual").run()
@@ -67,7 +67,7 @@ page_data()
     assert settings("features")["file_workers"] == 1
     select("features").set_value(False).run()
     assert settings("features")["compute_threads"] == 1
-    assert settings("reference_eic")["compute_threads"] == 0
+    assert settings("reference")["compute_threads"] == 0
     assert "workflow_node_0_features_thread_mode" not in [w.key for w in app.selectbox]
     select("candidates").set_value(False).run()
     assert settings("candidates")["compute_threads"] == 1

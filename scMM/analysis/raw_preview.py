@@ -148,6 +148,37 @@ def spectrum_preview(path, scan_index=0, *, frame_id=None, msconvert_path=None, 
     return frame, rt, count, metadata
 
 
+def reference_signal_preview(path, signal, *, backend="auto", progress_callback=None, cell_algorithms=None, **options):
+    """Run the same reference branch as processing, stopping at its cell windows."""
+    from scMM.file.trial import run_trial
+    from scMM.processing_graph import workflow_template
+    from scMM.workflows import ProcessingConfig
+
+    graph = workflow_template("cells", modern=True)
+    params = {node["id"]: node["parameters"] for node in graph["nodes"]}
+    params["reference"].update(signal)
+    if cell_algorithms:
+        params["cells"]["algorithms"] = cell_algorithms
+    mz_min, mz_max = options.pop("mz_range", (ProcessingConfig.mz_min, ProcessingConfig.mz_max))
+    config = ProcessingConfig(
+        str(path), "", [], backend=backend, mz_min=mz_min, mz_max=mz_max,
+        cell_threshold=options.pop("cell_signal_threshold", ProcessingConfig.cell_threshold),
+        feature_snr=options.pop("feature_snr_threshold", ProcessingConfig.feature_snr), **options,
+    )
+    run = run_trial(config, graph, stop_at="cells", progress_callback=progress_callback)
+    record = next(iter(run["files"].values()))
+    frames = record["frames"]
+    frame = pd.DataFrame(index=frames)
+    frame["x"] = record["rt"]
+    label = record["ref_labels"][0]
+    frame[label] = record["ref_eic"][:, 0]
+    frame.attrs["signals"] = [label]
+    frame["cell_apex"] = np.isin(frames, record["cell_frames"])
+    frame["confirmed_apex"] = np.isin(frames, record["cell_frames"][record["confirmed"]])
+    frame.attrs["confirmed_ranges"] = np.searchsorted(frames, record["ranges"][record["confirmed"]]).tolist()
+    return frame, run["previews"]["cells"].get("reference_height_qc")
+
+
 def cell_detection_preview(
     path,
     reference_mz,

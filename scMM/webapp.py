@@ -1299,7 +1299,7 @@ def _processing_editor(st):
         )
         return run_processing_job(config, workflow=graph, workflow_assets=assets, progress_callback=progress)
 
-    if action.button("开始峰提取", type="primary", width="stretch", disabled=not ready):
+    if action.button("开始峰提取", type="primary", width="stretch", disabled=not ready or bool(state.get("workflow_plugin_error"))):
         result = _execute(st, terminal, "CyESI 峰提取", process, "data", workflow=graph,
                           on_success=lambda result: _show_data_result(st.session_state, result[0],
                                                                       str(result[1].resolve()), str(result[1])))
@@ -1363,7 +1363,7 @@ def _preview_source(st):
 
 def _preview_workflow_eic(st, data):
     from scMM.processing_graph import (
-        EIC_DEFAULTS, OVERLAP_DEFAULTS, PRESET_EIC_SETTINGS, execution_order, feature_eic_settings,
+        EIC_DEFAULTS, OVERLAP_DEFAULTS, PRESET_EIC_SETTINGS, execution_order, feature_eic_settings, feature_path,
         upgrade_pulse_settings,
     )
 
@@ -1399,8 +1399,8 @@ def _preview_workflow_eic(st, data):
             eic, frames = feature_eic_settings(graph)
             plan = execution_order(graph)
             nodes = {node["id"]: (node, inputs) for node, inputs in plan}
-            denoise, inputs = nodes[plan[-1][1]["peaks"]]
-            cells, sources = nodes[inputs["cells"]]
+            denoise, inputs, *_ = feature_path(plan)
+            cells, _ = nodes[inputs["cells"]]
 
             def setting(node, key):
                 effective = graph.get("effective_node_parameters", {}).get(node["id"], {})
@@ -1410,11 +1410,32 @@ def _preview_workflow_eic(st, data):
                 eic["feature_aggregation"] = aggregation
             if cells["kind"] == "cells":
                 eic["reference_mode"] = setting(cells, "reference_mode") or "union"
-            branches = [nodes[src][0] for src in sources.values()] if cells["kind"] == "cell_logic" else [cells]
+
+            def upstream(key):
+                node, ports = nodes[key]
+                if node["kind"] == "cells":
+                    yield node
+                elif node["kind"] == "cell_logic":
+                    for port in ("a", "b"):
+                        yield from upstream(ports[port])
+
+            branches = list(upstream(inputs["cells"]))
+            effective = graph.get("effective_node_parameters", {})
+            channels = {}
+            for branch in branches:
+                signal, _ = nodes[nodes[branch["id"]][1]["eic"]]
+                if signal["kind"] == "reference_signal":
+                    channels[branch["id"]] = {
+                        "signal": {**signal["parameters"], **effective.get(signal["id"], {})},
+                        "cells": {**branch["parameters"], **effective.get(branch["id"], {})},
+                        "feature_snr": setting(denoise, "feature_snr"),
+                    }
+            if channels:
+                eic["reference_branches"] = channels
             regions = {setting(branch, "cell_region") for branch in branches}
             if len(regions) > 1:
                 eic["cell_region"] = "combined"
-            elif None not in regions:
+            elif regions and None not in regions:
                 eic["cell_region"] = regions.pop()
             return {**EIC_DEFAULTS, **eic}, {**saved_frames, **frames}
     except (ValueError, KeyError, TypeError):
@@ -1523,13 +1544,18 @@ def _raw_chromatogram(st, terminal, path, workflow_eic, workflow_frames, exclude
     from scMM.eic_ui import chromatogram_figure, frame_chart
     from scMM.i18n import tr
     from scMM.processing_graph import EIC_DEFAULTS
-    from scMM.workflow_ui import FIELDS, _field, eic_fields, eic_more_settings, reference_input
+    from scMM.workflow_ui import FIELDS, _field, eic_fields, eic_more_settings, reference_input, is_ion_signal
     from scMM.workflows import parse_reference_mz
 
     preview_ref_default, preview_ref_help = _parameter("preview.eic_mz", st.session_state.get("extraction_reference", "734.5929"))
+    if branches := workflow_eic.get("reference_branches"):
+        preview_ref_default = ", ".join(str(entry["signal"]["reference_mz"]) for entry in branches.values()
+                                        if is_ion_signal(entry["signal"]) and "reference_mz" in entry["signal"])
     tic_references = reference_input(st, "preview_references", preview_ref_default,
                                      label="EIC m/z（逗号分隔）", help_text=preview_ref_help)
     eic_settings = {name: workflow_eic[name] for name in EIC_DEFAULTS}
+    if "algorithms" in workflow_eic:
+        eic_settings["algorithms"] = deepcopy(workflow_eic["algorithms"])
     eic_settings.update(prominence_ratio=workflow_eic.get("prominence_ratio"),
                         peak_distance=workflow_eic.get("peak_distance", 3))
     eic_resolution = float(workflow_frames.get("resolution", st.session_state.cell_preview_resolution))
@@ -1548,8 +1574,9 @@ def _raw_chromatogram(st, terminal, path, workflow_eic, workflow_frames, exclude
                                          key="preview_eic_resolution")
         eic_more_settings(st, eic_settings, "preview_eic", _parameter)
     else:
-        method = tr(FIELDS["extraction_method"][3][eic_settings["extraction_method"]])
-        if eic_settings["extraction_method"] == "centroid":
+        algorithm = eic_settings.get("algorithms", {}).get("eic")
+        method = algorithm["id"] if algorithm else tr(FIELDS["extraction_method"][3][eic_settings["extraction_method"]])
+        if not algorithm and eic_settings["extraction_method"] == "centroid":
             method = tr(FIELDS["centroid_match"][3][eic_settings["centroid_match"]])
             if eic_settings["reuse_file_centroids"]:
                 method += " · " + tr("复用原始 Profile 帧附带的质心峰表")
@@ -1734,41 +1761,78 @@ def _raw_spectrum(st, data, path, terminal):
 
 def _raw_cells(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, ppm):
     from scMM.analysis import cell_detection_preview
+    from scMM.analysis.raw_preview import reference_signal_preview
     from scMM.eic_ui import chromatogram_figure, frame_chart, lockmass_controls, mark_confirmed_ranges, reference_qc_controls
-    from scMM.processing_graph import OVERLAP_DEFAULTS
+    from scMM.processing_graph import NODE_DEFAULTS, OVERLAP_DEFAULTS
     from scMM.workflow_ui import (
         _field, _reference_height_controls, _reference_height_report, _reference_rule_note,
-        default_cell_region, eic_more_settings,
-        reference_input,
+        default_cell_region, eic_more_settings, reference_input, signal_fields, _signal_label,
     )
     from scMM.workflows import parse_reference_mz
 
+    branches = workflow_eic.get("reference_branches", {})
+    if len(branches) > 1:
+        selected = st.selectbox("预览参考支路", list(branches), key="cell_preview_branch",
+                                format_func=lambda k: f"{_signal_label(branches[k]['signal'])} · {k}")
+        branch = branches[selected]
+    else:
+        selected, branch = next(iter(branches.items()), ("", {}))
+    pulse = branch.get("cells", {})
+    key = f"cell_preview_{selected}" if selected else "cell_preview"
+    signal = {k: NODE_DEFAULTS[k] for k in ("signal_kind", "range_min", "range_max")}
+    signal["window_reduction"] = "sum"
+    signal.update(branch.get("signal", {}))
+    plugin = signal.get("algorithms", {}).get("reference_signal")
+    if plugin:
+        st.caption(_signal_label(signal))
+        mode = "plugin"
+    else:
+        mode = signal_fields(st, signal, key, _parameter)
     value, help_text = _parameter("preview.cell_reference", st.session_state.get("extraction_reference", "734.5929"))
-    references = reference_input(st, "cell_preview_refs", value, help_text=help_text)
-    multiple = bool(references) and len(parse_reference_mz(references)) > 1
+    references = []
+    if mode == "single_mz":
+        value = signal.get("reference_mz", value)
+        if branch:
+            signal["reference_mz"] = reference_input(st, f"{key}_refs", value, single=True, help_text=help_text)
+        else:
+            text = reference_input(st, f"{key}_refs", value, help_text=help_text)
+            references = parse_reference_mz(text) if text else []
+    multiple = len(references) > 1
     ref_mode = "intersection" if workflow_eic.get("reference_mode") == "intersection" else "union"
     if multiple:
         _reference_rule_note(st, ref_mode)
     b, c = st.columns(2)
-    value, help_text = _parameter("preview.cell_threshold", 5.0); threshold = b.number_input("Reference/基线阈值", 0.0, 10000.0, float(value), key="cell_preview_threshold", help=help_text)
-    value, help_text = _parameter("preview.feature_snr", 3.0); feature_snr = c.number_input("Feature SNR", 0.0, 1000.0, float(value), key="cell_preview_snr", help=help_text)
-    reference_snr, reference_floor = reference_qc_controls(st, "preview", "cell_preview")
+    value, help_text = _parameter("preview.cell_threshold", 5.0)
+    threshold = b.number_input("Reference/基线阈值", 0.0, 100000.0, float(pulse.get("cell_threshold", value)),
+                               key=f"{key}_threshold", help=help_text)
+    value, help_text = _parameter("preview.feature_snr", 3.0)
+    default_snr = branch.get("feature_snr")
+    feature_snr = c.number_input("Feature SNR", 0.0, 1000.0, float(value if default_snr is None else default_snr),
+                                 key=f"{key}_snr", help=help_text)
+    reference_snr, reference_floor = reference_qc_controls(st, "preview", key, pulse)
     a, b, c = st.columns(3)
-    value, help_text = _parameter("preview.baseline_window", 51); baseline = a.number_input("基线窗口", 3, 10001, int(value), step=2, key="cell_preview_baseline", help=help_text)
-    value, help_text = _parameter("preview.noise_window", 51); noise = b.number_input("噪声窗口", 3, 10001, int(value), step=2, key="cell_preview_noise", help=help_text)
+    value, help_text = _parameter("preview.baseline_window", 51)
+    baseline = a.number_input("基线窗口", 3, 10001, int(pulse.get("baseline_window", value)), step=2,
+                              key=f"{key}_baseline", help=help_text)
+    value, help_text = _parameter("preview.noise_window", 51)
+    noise = b.number_input("噪声窗口", 3, 10001, int(pulse.get("noise_window", value)), step=2,
+                           key=f"{key}_noise", help=help_text)
     _, help_text = _parameter("preview.resolution", 35000.0); resolution = c.number_input("分辨率", 100.0, 2_000_000.0, key="cell_preview_resolution", help=help_text)
     d, e = st.columns(2)
     _, help_text = _parameter("preview.processing_mz_min", 100.0); cell_mz_min = d.number_input("预览处理 m/z 下限", 0.000001, 100000.0, key="cell_preview_mz_min", help=help_text)
     _, help_text = _parameter("preview.processing_mz_max", 1000.0); cell_mz_max = e.number_input("预览处理 m/z 上限", 0.000001, 100000.0, key="cell_preview_mz_max", help=help_text)
-    region = workflow_eic.get("cell_region", default_cell_region(_parameter))
+    region = pulse.get("cell_region", workflow_eic.get("cell_region", default_cell_region(_parameter)))
     if region == "combined":
         st.caption("各支路保留的细胞帧范围不同。请为本次单支路预览选择范围。")
         region = default_cell_region(_parameter)
-    region = _field(st, "cell_region", region, "cell_preview_region", _parameter)
-    reference_height = _reference_height_controls(st, None, "cell_preview", _parameter, multiple=multiple)
-    preview_lockmass = lockmass_controls(st, "preview_lockmass")
-    cell_overlap = {name: workflow_eic[name] for name in OVERLAP_DEFAULTS}
-    eic_more_settings(st, cell_overlap, "cell_preview", _parameter)
+    region = _field(st, "cell_region", region, f"{key}_region", _parameter)
+    reference_height = _reference_height_controls(st, pulse.get("reference_height"), key, _parameter,
+                                                   multiple=multiple, single_ion=mode == "single_mz")
+    preview_lockmass = lockmass_controls(st, "preview_lockmass", settings=workflow_frames.get("lockmass"),
+                                        configured=bool(branch))
+    cell_overlap = {name: signal.get(name, workflow_eic[name]) for name in OVERLAP_DEFAULTS}
+    if mode == "single_mz":
+        eic_more_settings(st, cell_overlap, key, _parameter)
     preview_options = dict(
         reference_mode=ref_mode, msconvert_path=None, ppm_tol=ppm, frame_metadata=("rt",),
         mz_range=(cell_mz_min, cell_mz_max), resolution=resolution,
@@ -1778,22 +1842,34 @@ def _raw_cells(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, p
         reference_height=reference_height, feature_snr_threshold=feature_snr,
         reference_snr_threshold=reference_snr, reference_noise_floor=reference_floor,
         exclude_ms2=exclude_ms2, baseline_window=baseline, noise_window=noise,
-        lockmass=preview_lockmass, **cell_overlap,
+        lockmass=preview_lockmass,
     )
-    cell_request = (path, references, preview_options)
+    cell_request = (path, references, signal, preview_options, cell_overlap, pulse.get("algorithms"))
+
+    use_signal = mode != "single_mz" or bool(branch)
+
+    def preview(progress):
+        if use_signal:
+            return reference_signal_preview(
+                path, {**signal, **cell_overlap}, backend="native", progress_callback=progress,
+                cell_algorithms=pulse.get("algorithms"), **preview_options,
+            )
+        return cell_detection_preview(path, references, backend="native", progress_callback=progress,
+                                      **preview_options, **cell_overlap)
+
+    def save_preview(result):
+        frame, qc = result
+        if not use_signal:
+            qc = qc.uns["processing"].get("reference_height_qc") if reference_height else None
+        st.session_state.preview_cells = (cell_request, frame, qc)
+
     if st.button("运行细胞提取预览", type="primary"):
         result = _execute(
             st,
             terminal,
             "细胞提取预览",
-            lambda progress: cell_detection_preview(
-                path, parse_reference_mz(references), backend="native",
-                progress_callback=progress, **preview_options,
-            ),
-            on_success=lambda result: st.session_state.update(preview_cells=(
-                cell_request, result[0],
-                result[1].uns["processing"].get("reference_height_qc") if reference_height else None,
-            )),
+            preview,
+            on_success=save_preview,
         )
         if result is not None:
             st.rerun()
@@ -1802,19 +1878,20 @@ def _raw_cells(st, terminal, path, workflow_eic, workflow_frames, exclude_ms2, p
         if saved[2]:
             _reference_height_report(st, saved[2])
         frame = saved[1]
-        signals = [column for column in frame if column.startswith("m/z ")]
+        signals = frame.attrs.get("signals") or [column for column in frame if column.startswith("m/z ")]
         if not signals:
             return
         x = frame.x.to_numpy()
         use_frames = not (np.isfinite(x).all() and np.all(np.diff(x) > 0))
         if use_frames:
             x = frame.index.to_numpy()
-        for signal in signals:
-            figure = chromatogram_figure(x, frame[signal], frame.index, frame.cell_apex,
-                                         title=f"EIC · {signal}", x_label="原始帧号" if use_frames else "RT (s)",
+        for label in signals:
+            figure = chromatogram_figure(x, frame[label], frame.index, frame.cell_apex,
+                                         title=f"EIC · {label}" if label.startswith("m/z ") else label,
+                                         x_label="原始帧号" if use_frames else "RT (s)",
                                          confirmed=frame.get("confirmed_apex"))
             mark_confirmed_ranges(figure, x, frame.attrs.get("confirmed_ranges", []))
-            frame_chart(st, figure, f"preview_cell_extraction_{signal}", path)
+            frame_chart(st, figure, f"preview_cell_extraction_{label}", path)
 
 
 def _processed_spectrum(st, data):

@@ -1,7 +1,5 @@
 """Execute a processing graph with the existing acquisition and peak kernels."""
-from collections import Counter
 from dataclasses import dataclass, replace
-import os
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +9,7 @@ import pyopenms as oms
 from .graph_job import frame_files, run_processing_graph
 from ..util.memory import _release_memory_to_os
 from ..util.parallel import worker_count
-from .compute import available_bytes, denoise_threads, thread_limit
+from .compute import available_bytes, denoise_threads, prefer_inline, thread_limit
 from .eic import align_file_eic
 from .file_workers import FileWorkers
 from .graph_logic import combine_detections, evaluate_mass_expression, match_mass_lists
@@ -23,8 +21,9 @@ from .quantification import quantify_file, read_trace
 from .reference_height import height_message, height_report, reference_limits
 from .raw_batch import RawExperiment, open_batch
 from .trim import ranges_for_file
+from ..workflow.algorithms import use_centroid_table
 from ..processing_graph import (
-    NODE_DEFAULTS, NODE_TYPES, OVERLAP_DEFAULTS,
+    OVERLAP_DEFAULTS,
     mass_expression_inputs, parse_mass_expression,
 )
 from ..util.peak import (
@@ -70,6 +69,7 @@ class Traces:
     settings: dict | None = None
     quantified: dict | None = None
     denoise_threads: int = 0
+    reference_signals: list | None = None
 
     def axis_for(self, path):
         return self.axis[path] if isinstance(self.axis, dict) else self.axis
@@ -253,7 +253,7 @@ class ProcessingRun:
         setting = params["compute_threads"]
         self.compute_threads = params.get("_threads") or thread_limit(setting, count)
         needs_profile = method == "_sum_file" or (method.startswith("_trace") and
-                        (params["extraction_method"] != "centroid" or not params["reuse_file_centroids"]
+                        (not use_centroid_table(params)
                          or params["overlap_deconvolution"]))
         if needs_profile and self.compute_threads > 1 and any(p.suffix.lower() == ".raw" for p in jobs):
             # Leave space for the C# producer while a previous block is being computed.
@@ -380,6 +380,8 @@ class ProcessingRun:
         return Spectrum(mz, total.astype(np.float32), method, frames.resolution)
 
     def pick_masses(self, spectrum, params):
+        from ..workflow.algorithms import pick_peaks, resolve_algorithm
+
         if isinstance(spectrum, dict):
             return {path: self.pick_masses(value, params) for path, value in spectrum.items()}
         profile = oms.MSSpectrum()
@@ -390,10 +392,14 @@ class ProcessingRun:
             threads = min(6, threads)
         self.thread_counts[self.node_id] = threads
         filtered = filter_spectrum(profile, snr_threshold=params["ms_peak_snr_threshold"], dtype=np.float32,
-                                   stat_workers=threads)
-        mz, _ = extract_peaks(filtered, dtype=np.float32, mz_dtype=np.float64,
-                              prominence_ratio=params["prominence_ratio"], distance=params["peak_distance"],
-                              resolution_200=spectrum.resolution, backend=self.config.backend)
+                                   stat_workers=threads, backend=self.config.backend)
+        picker = resolve_algorithm("peak_picker", params)
+        if picker is None:
+            mz, _ = extract_peaks(filtered, dtype=np.float32, mz_dtype=np.float64,
+                                  prominence_ratio=params["prominence_ratio"], distance=params["peak_distance"],
+                                  resolution_200=spectrum.resolution, backend=self.config.backend)
+        else:
+            mz, _ = pick_peaks(picker, *filtered.get_peaks(), spectrum.resolution)
         if not len(mz):
             raise ValueError("No m/z features were detected in the summed spectrum.")
         if spectrum.source == "uploaded_spectrum":
@@ -419,7 +425,7 @@ class ProcessingRun:
 
     def _trace_file(self, path, traces, preview, destination, *, report, out=None):
         frames, target, params = traces.source, traces.axis, traces.settings
-        use_tables = params["extraction_method"] == "centroid" and params["reuse_file_centroids"]
+        use_tables = use_centroid_table(params)
         reference = None
         if (target.source == "reference" and use_tables and params["centroid_match"] == "nearest"
                 and frames.lockmass is None and not params["overlap_deconvolution"]):
@@ -433,7 +439,10 @@ class ProcessingRun:
             if destination is not None and preview:
                 experiment.release_batch_buffers()
             experiment.need_profile = not use_tables or params["overlap_deconvolution"]
-        report(.12, f"{path.name} · {params['extraction_method']} · {len(target.mz)} m/z · {traces.ppm:g} ppm")
+        algorithms = params.get("algorithms", {})
+        extractor = algorithms.get("eic") or algorithms.get("centroid")
+        method = extractor["id"] if extractor else params["extraction_method"]
+        report(.12, f"{path.name} · {method} · {len(target.mz)} m/z · {traces.ppm:g} ppm")
         if out is not None:
             selection["out"] = out
         values, meta = self._align_eic(
@@ -477,7 +486,7 @@ class ProcessingRun:
         windows, params, _ = pipeline
         ncols = len(traces.axis.mz)
         rows = max(len(windows.eic.metadata[p]) for p in files)
-        inline = _prefer_inline(params, traces.settings)
+        inline = prefer_inline(params, traces.settings)
         inline = (inline and readers == processes and not self.workers.standby
                   and available_bytes() > readers * (rows * ncols * 8 + (256 << 20)))
         threads = denoise_threads(params, processes, ncols, rows, concurrent=0 if inline else readers)
@@ -536,16 +545,34 @@ class ProcessingRun:
                 self.overlap_qc.setdefault(key, {})[str(i)] = {"path": str(path), **qc}
         return traces
 
+    def _signal_file(self, path, frames, signal, params, preview, *, report):
+        from ..workflow.reference import signal_file
+        return signal_file(self, path, frames, signal, params, preview, report)
+
     def cells(self, traces, params, report, *, allow_unobserved=False):
-        refs = _reference_values(params["reference_mz"], traces.source.bounds)
+        from ..workflow.algorithms import resolve_algorithm
+
+        algorithm = resolve_algorithm("cell_detection", params)
+        signals = traces.reference_signals
+        if signals:
+            refs = np.asarray([s["mz"] for s in signals if "mz" in s], dtype=float)
+        else:
+            refs = _reference_values(params["reference_mz"], traces.source.bounds)
+        mode = params.get("reference_mode", "union")
         all_refs = []
         settings = params.get("reference_height")
+        if not len(refs) and settings and settings.get("mode") == "noise":
+            report(0., "仪器噪声只适用于单个参考离子。当前信号按强度比和信噪比筛选。")
+            settings = None
         detected, height_qc = {}, {}
         for i, path in enumerate(traces.frames):
             self.active_path = path
             target = traces.axis_for(path)
             current_refs = refs if target.reference_mz is None else _reference_values(target.reference_mz, traces.source.bounds)
-            all_refs.extend(current_refs.tolist())
+            if len(current_refs):
+                all_refs.extend(current_refs.tolist())
+            else:
+                current_refs = None
             values = traces.read(path)
             factors = None
             if settings and settings.get("mode") == "noise":
@@ -560,20 +587,24 @@ class ProcessingRun:
                 native_ids=traces.metadata[path].get("native_id"), factors=factors,
             )
             result = detect_cell_windows(
-                values, current_refs, reference_mode=params["reference_mode"], ppm_tolerance=traces.ppm,
+                values, current_refs, reference_mode=mode, ppm_tolerance=traces.ppm,
                 baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                 cell_signal_threshold=params["cell_threshold"], reference_noise_floor=params["reference_noise_floor"],
                 reference_snr_threshold=params["reference_snr_threshold"],
                 reference_min_height=minimum, cell_region=params["cell_region"],
                 rt_seconds=traces.metadata[path].get("rt"), backend=self.config.backend,
-                reference_diagnostics=self.trial,
+                reference_diagnostics=self.trial, cell_detection=algorithm,
             )
+            if signals:
+                result["reference_signals"] = signals
+                if current_refs is None:
+                    result["reference_labels"] = [s["label"].replace("/", "_") for s in signals]
             if self.trial:
                 core = self.interval(traces, path)
                 peaks = result["peak_frames"]
                 retain_cell_windows(result, (peaks >= core.start) & (peaks < core.stop))
             confirmed = result["reference_confirmed"]
-            message = f"{path.name} · 参考离子判定通过 {int(confirmed.sum())}/{len(confirmed)}"
+            message = f"{path.name} · 参考信号判定通过 {int(confirmed.sum())}/{len(confirmed)}"
             if minimum is not None:
                 if self.trial:
                     result["reference_min_height"] = np.broadcast_to(minimum, result["reference_signal"].shape)
@@ -584,12 +615,14 @@ class ProcessingRun:
                 message += " · " + height_message(qc)
             detected[path] = result
             report((i + 1) / len(traces.frames), message)
-        if not allow_unobserved and isinstance(traces.axis, MassAxis) and traces.axis.source == "reference" and not any(
+        if not allow_unobserved and isinstance(traces.axis, MassAxis) and traces.axis.source in ("reference", "reference_signal") and not any(
             np.any(result["reference_signal"] > 0) for result in detected.values()
         ):
+            if not len(refs):
+                raise ValueError(f"{signals[0]['label']} · 所选质谱帧中未检测到参考信号。")
             raise ValueError("No reference peaks were observed within the EIC ppm tolerance in the selected frames.")
         requested = refs if isinstance(traces.axis, MassAxis) else np.asarray(list(dict.fromkeys(all_refs)))
-        return Windows(traces, requested, params["reference_mode"], detected, height_qc=height_qc)
+        return Windows(traces, requested, mode, detected, height_qc=height_qc)
 
     def combine_windows(self, inputs, wires, operation, report):
         if operation not in {"AND", "OR"}:
@@ -623,15 +656,19 @@ class ProcessingRun:
             if result is not None:
                 merged[path] = result
                 masses = result["reference_mz_matched"]
-                traces.axis[path] = MassAxis(masses, "reference")
+                traces.axis[path] = MassAxis(masses[np.isfinite(masses)], "reference")
                 traces.metadata[path] = metadata
-                traces.frames[path] = pd.DataFrame(result["reference_signal"], index=metadata.index, columns=masses)
+                columns = [mass if np.isfinite(mass) else label
+                           for mass, label in zip(masses, result["reference_labels"])]
+                traces.frames[path] = pd.DataFrame(result["reference_signal"], index=metadata.index, columns=columns)
             report((i + 1) / len(files), f"{path.name} · {records[str(i)]['n_windows']} cell windows")
         if not merged:
             raise ValueError("The cell-window operation returned no confirmed windows.")
         refs = np.asarray(list(dict.fromkeys([*left.reference_mz, *right.reference_mz])))
+        height_qc = {f"{branch}_{key}": report for branch, window in inputs.items()
+                     for key, report in (window.height_qc or {}).items()}
         return Windows(traces, refs, operation.lower(), merged,
-                       {"operator": operation, "inputs": wires, "files": records})
+                       {"operator": operation, "inputs": wires, "files": records}, height_qc=height_qc)
 
     def _denoise_file(self, path, *args, report):
         self.release_source()
@@ -640,8 +677,11 @@ class ProcessingRun:
     def _quantification_job(self, path, item, meta, traces, windows, params, max_zero_fraction):
         index, mz = meta.index, traces.axis_for(path).mz
         windows.check_frames(path, index)
-        refs, _, matched = reference_matches(mz, windows.reference_mz, traces.ppm)
         detection = windows.detected[path]
+        masses = windows.reference_mz
+        if "reference_signals" in detection:
+            masses = np.asarray([s["mz"] for s in detection["reference_signals"] if "mz" in s], dtype=float)
+        refs, _, matched = reference_matches(mz, masses, traces.ppm)
         subset = {k: detection[k] for k in ("cell_mask", "noise_exclusion_mask", "window_ranges",
                                              "peak_frames", "quantification_frames",
                                              "reference_noise_floor", "reference_confirmed") if k in detection}
@@ -761,6 +801,12 @@ class ProcessingRun:
                 entry["aggregation"] = axis.source
         if windows.logic is not None:
             result.uns["cell_window_logic"] = windows.logic
+        signals = {signal["id"]: signal for path in traces.frames
+                   for signal in windows.detected[path].get("reference_signals", ())}
+        if signals:
+            result.uns["reference_signals"] = signals
+            if windows.height_qc:
+                result.uns["processing"]["reference_height_qc"] = windows.height_qc
         if self.overlap_qc:
             result.uns["eic_overlap"] = self.overlap_qc
         if traces.settings and traces.settings.get("overlap_deconvolution"):
@@ -825,7 +871,9 @@ def _preview(value):
         path = next(iter(traces.frames))
         meta = traces.metadata[path]
         rt = meta["rt"].to_numpy(dtype=float)
-        columns = windows.detected[path]["reference_indices"] if windows else np.arange(min(4, len(traces.axis_for(path).mz)))
+        signals = windows.detected[path].get("reference_signals") if windows else traces.reference_signals
+        width = len(signals) if signals else len(traces.axis_for(path).mz)
+        columns = windows.detected[path]["reference_indices"] if windows else np.arange(min(4, width))
         limit = np.searchsorted(rt, rt[0] + 1200, side="right") if np.all(np.diff(rt) >= 0) else len(rt)
         data = traces.read(path).iloc[:limit, list(dict.fromkeys(columns))].copy()
         minutes = rt[:limit] / 60.
@@ -835,7 +883,12 @@ def _preview(value):
             x, y = minutes, data.iloc[:, i].to_numpy()
             if not windows:
                 x, y = _sample(x, y)
-            curves[str(i)] = {"rt": x, "intensity": y, "mz": float(mass)}
+            curve = {"rt": x, "intensity": y}
+            if signals:
+                curve["label"] = signals[i]["label"]
+            if not isinstance(mass, str):
+                curve["mz"] = float(mass)
+            curves[str(i)] = curve
         summary = {"source": path.name, "curves": curves}
         if windows:
             detected = windows.detected[path]
@@ -852,180 +905,7 @@ def _preview(value):
     return {}
 
 
-def _prefer_inline(denoise, features):
-    mode = denoise["denoise_execution"]
-    return mode == "inline" or (mode == "auto" and
-                               (features["compute_threads"] != 1 or denoise["compute_threads"] != 1))
+def _execute_plan(*args, **kwargs):
+    from ..workflow.executor import execute_plan
 
-
-def _execute_plan(plan, context, files, common, *, batch, report):
-    outputs, previews, effective = {}, {}, {}
-    summed, picked = [], {}
-    consumers = Counter(parent for _, wires in plan for parent in wires.values())
-    logic_consumers = Counter(parent for node, wires in plan if node["kind"] == "cell_logic" for parent in wires.values())
-    nodes = {node["id"]: (node, inputs) for node, inputs in plan}
-    output_node, output_inputs = plan[-1]
-    max_zero_fraction = output_node.get("parameters", {}).get("max_zero_fraction", common["max_zero_fraction"])
-    denoise_node, denoise_inputs = nodes[output_inputs["peaks"]]
-    denoise_params = {**NODE_DEFAULTS, **common, **denoise_node.get("parameters", {})}
-    denoise_params["feature_enrichment_min"] = output_node.get("parameters", {}).get(
-        "feature_enrichment_min", common["feature_enrichment_min"])
-    denoise_workers = denoise_params["file_workers"]
-    feature_snr = denoise_params["feature_snr"]
-    pipeline_enabled = os.getenv("SCMM_V12", "1").lower() not in {"0", "false", "off"}
-    _, feature_eic = nodes[denoise_inputs["eic"]]
-    feature_frames = nodes[feature_eic["frames"]][0]
-
-    def frame_source(node):
-        individual = node.get("parameters", {})
-        params = {**NODE_DEFAULTS, **common, **individual}
-        params["centroid_profile"] = {**(common.get("centroid_profile") or {}),
-                                      **(individual.get("centroid_profile") or {})}
-        try:
-            source = _frame_source(files, params, batch=batch)
-            if context.trial:
-                source.eic_padding = context.padding
-            return source
-        except Exception as error:
-            if hasattr(error, "add_note"):
-                error.add_note(f"有效质谱帧 ({node['id']}) · 检查文件选择、质量范围与重建参数")
-            raise
-
-    output_source = frame_source(feature_frames)
-    feature_node = nodes[denoise_inputs["eic"]][0]
-    feature_params = {**NODE_DEFAULTS, **common, **feature_node.get("parameters", {})}
-    prefetch = (context.save_preview and feature_params["extraction_method"] == "centroid"
-                and feature_params["reuse_file_centroids"] and not feature_params["overlap_deconvolution"])
-    if prefetch and feature_params["compute_threads"] != 1:
-        context.tic_source = output_source
-    want_inline = _prefer_inline(denoise_params, feature_params)
-    pipeline_enabled = (pipeline_enabled and not context.trial and (denoise_workers != 1 or want_inline)
-                        and consumers[denoise_inputs["eic"]] == 1)
-    if context.trial:
-        plan = context.active_plan
-    for i, (node, wires) in enumerate(plan):
-        key, kind = node["id"], node["kind"]
-        context.active_path = None
-        context.node_id = key
-        label = {"reference_eic": "参考离子 EIC", "features": "特征 EIC"}.get(key, NODE_TYPES[kind][0])
-        last_percent, last_message = -1, ""
-
-        def step(fraction, message=""):
-            nonlocal last_percent, last_message
-            percent = min(100, int(fraction * 100))
-            if percent < last_percent or (percent == last_percent and (not message or message == last_message)):
-                return
-            last_percent, last_message = percent, message
-            report((i + float(fraction)) / len(plan), f"[workflow:{key}] {label}: {percent}/100"
-                   + (f" · {message}" if message else ""))
-
-        step(0.)
-        params = {**NODE_DEFAULTS, **common, **node.get("parameters", {})}
-        inputs = {port: outputs[parent] for port, parent in wires.items()}
-        try:
-            if context.trial and key in context.reuse:
-                value, params = context.reuse[key]
-                step(1., "复用试算结果")
-            elif kind == "frames":
-                value = output_source if node is feature_frames else frame_source(node)
-                params["files"] = [str(path) for path in value.files]
-                params["centroid_profile"] = value.centroid_profile
-                step(1., f"{len(value.files)} 个文件 · m/z {value.bounds[0]:g}–{value.bounds[1]:g} · R={value.resolution:g}"
-                     f" · {'MS1' if value.exclude_ms2 else 'MS1 + MS2'} · lockmass={'on' if value.lockmass else 'off'}"
-                     f" · pyOpenMS {oms.__version__}")
-            elif kind == "reference_mz":
-                references = _reference_values(params["reference_mz"], (0, np.inf))
-                if len(references) != 1:
-                    raise ValueError("A reference m/z node requires exactly one mass.")
-                value = MassAxis(np.unique(references), "reference", reference_mz=references.tolist())
-            elif kind in {"sum_spectra", "sum_file_spectra"}:
-                value = context.summed_spectrum(inputs["frames"], inputs.get("cells"), params, step,
-                                                per_file=kind == "sum_file_spectra")
-            elif kind in {"import_spectrum", "import_mz"}:
-                value = context.import_axis(key, kind == "import_spectrum", output_source)
-            elif kind == "pick_mz":
-                if prefetch and feature_params["file_workers"] != 1 and feature_eic["mz"] == key:
-                    if context.tic_source is not None:
-                        path = output_source.files[0]
-                        selection = ranges_for_file(path, context.config.file_ranges, rt_range=context.config.rt_range,
-                                                    frame_range=context.config.frame_range)
-                        context.workers.prefetch_tic(path, not output_source.exclude_ms2, selection)
-                    if (pipeline_enabled and not want_inline and plan[i + 1][0] is feature_node
-                            and not isinstance(inputs["spectrum"], dict)
-                            and context.workers.limit(feature_params["file_workers"], output_source.files) > 1):
-                        context.workers.prepare_quantification(denoise_workers, output_source.files)
-                value = context.pick_masses(inputs["spectrum"], params)
-                step(.99, f"计算线程上限 {context.thread_counts[key]}")
-                count = sum(len(axis.mz) for axis in value.values()) if isinstance(value, dict) else len(value.mz)
-                origin = effective[wires["spectrum"]]
-                message = f"{count} 个候选 m/z · SNR ≥ {params['ms_peak_snr_threshold']}"
-                if origin.get("merge_file_candidates"):
-                    ppm = origin["feature_merge_ppm"]
-                    value = _candidate_union(value.values(), ppm, value)
-                    message += f" · 合并后 {len(value.mz)} 个 m/z（{ppm:g} ppm）"
-                step(1., message)
-            elif kind == "merge_mz":
-                value = _merge_candidate_axes(list(inputs.values()), params["feature_merge_ppm"])
-            elif kind == "target_merge":
-                if expression := params["mass_expression"]:
-                    value, excluded = _merge_mass_expression(inputs, expression, params["target_merge_ppm"], files)
-                    kept = sum(len(axis.mz) for axis in value.values()) if isinstance(value, dict) else len(value.mz)
-                    step(1., f"{kept} m/z, {excluded} excluded")
-                else:
-                    value = _merge_mass_axes(list(inputs.values()), params["logic_operation"], params["target_merge_ppm"])
-            elif kind == "eic":
-                final_eic = key == denoise_inputs["eic"]
-                pipeline = None
-                if (pipeline_enabled and final_eic and plan[i + 1][0] is denoise_node
-                        and denoise_inputs["cells"] in outputs):
-                    pipeline = (outputs[denoise_inputs["cells"]], denoise_params, max_zero_fraction)
-                value = context.eic(inputs["frames"], inputs["mz"], key, params, step,
-                                    collect_tic=final_eic, denoise_workers=denoise_workers if final_eic else 1,
-                                    pipeline=pipeline)
-            elif kind == "cells":
-                if params["reference_snr_threshold"] is None:
-                    params["reference_snr_threshold"] = feature_snr
-                params["cell_region"] = params.get("cell_region") or (
-                    "half_height" if params.get("trim_half_height", True) else "full")
-                axis = inputs["eic"].axis
-                if isinstance(axis, MassAxis) and axis.reference_mz is not None:
-                    params["reference_mz"] = axis.reference_mz
-                value = context.cells(inputs["eic"], params, step, allow_unobserved=consumers[key] == logic_consumers[key])
-            elif kind == "cell_logic":
-                value = context.combine_windows(inputs, wires, params["logic_operation"], step)
-            elif kind == "denoise":
-                params["feature_enrichment_min"] = denoise_params["feature_enrichment_min"]
-                value = context.denoise(inputs["eic"], inputs["cells"], params, step,
-                                        max_zero_fraction=max_zero_fraction)
-            elif kind == "quantify":
-                value = context.make_result(inputs["peaks"], params, feature_snr=feature_snr,
-                                            feature_aggregation=denoise_params["feature_aggregation"],
-                                            batch=batch, report=step)
-        except Exception as error:
-            if hasattr(error, "add_note"):
-                error.add_note(f"节点 {label} ({key}) · {i + 1}/{len(plan)} · {last_percent}%")
-                if context.active_path is not None:
-                    error.add_note(f"文件 {context.active_path}")
-            raise
-        effective[key] = {name: params[name] for name in NODE_TYPES[kind][3]}
-        outputs[key] = value
-        if context.trial:
-            context.capture(node, wires, value, params)
-        elif context.save_preview:
-            if kind in {"sum_spectra", "sum_file_spectra"}:
-                windows = inputs.get("cells")
-                summed.append((key, inputs["frames"], windows.reference_mz if windows is not None else (), value))
-            elif kind == "pick_mz":
-                local = value if isinstance(value, dict) else value.local_axes
-                for axis in (local.values() if local else [value]):
-                    picked.setdefault(id(axis.spectrum), []).append(axis.mz)
-            if preview := _preview(value):
-                previews[key] = preview
-        for parent in wires.values():
-            consumers[parent] -= 1
-            if not consumers[parent]:
-                outputs.pop(parent)
-        step(1.)
-    if not context.trial:
-        context.retain_spectra(value, summed, picked)
-    return value, previews, effective
+    return execute_plan(*args, **kwargs)

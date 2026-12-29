@@ -49,7 +49,10 @@ def automatic_limit(files):
     return max(1, int(psutil.virtual_memory().available * .8 / per_file))
 
 
-def _worker(channel, config, directory, numeric_only, count):
+def _worker(channel, config, directory, numeric_only, count, archives=()):
+    if archives:
+        from ..workflow.registry import restore
+        restore(archives)
     def new_reader(settings, folder, size):
         from .graph_processing import ProcessingRun
         reader = ProcessingRun(settings, {}, folder, save_preview=False, metadata=None)
@@ -117,6 +120,7 @@ class FileWorkers:
     """Each worker retains at most its most recent decoded experiment."""
 
     def __init__(self, config, directory):
+        self.archives = ()
         self.config = replace(config, parallel_workers=1)
         self.directory = directory
         self.slots = []
@@ -143,7 +147,7 @@ class FileWorkers:
             return
         if proc.is_alive():
             try:
-                if _idle_readers is not None and proc.name == "scmeta-file":
+                if not self.archives and _idle_readers is not None and proc.name == "scmeta-file":
                     channel.send(("park", None, (), 1))
                     self.parking.add(channel)
                     return
@@ -189,7 +193,7 @@ class FileWorkers:
 
     def _start(self, slots, count, *, numeric_only):
         context = get_context("spawn")
-        while not numeric_only and _idle_readers and len(slots) < count:
+        while not self.archives and not numeric_only and _idle_readers and len(slots) < count:
             channel, proc = _idle_readers.pop()
             if proc.is_alive():
                 slots.append((channel, proc))
@@ -200,7 +204,7 @@ class FileWorkers:
                 proc.close()
         for _ in range(count - len(slots)):
             parent, child = context.Pipe()
-            proc = context.Process(target=_worker, args=(child, self.config, self.directory, numeric_only, count),
+            proc = context.Process(target=_worker, args=(child, self.config, self.directory, numeric_only, count, self.archives),
                                    name="scmeta-quant" if numeric_only else "scmeta-file", daemon=True)
             try:
                 proc.start()

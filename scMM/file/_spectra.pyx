@@ -5,6 +5,7 @@ from libc.math cimport INFINITY, exp, fabs, isfinite
 
 include "_centroids.pxi"
 include "_overlap.pxi"
+include "_spectrum_mad.pxi"
 
 cdef extern from "_sum_profile.h":
     int profile_status(const double*, const float*, size_t, double, double) noexcept nogil
@@ -50,6 +51,28 @@ def sorted_masses(const double[::1] x):
     return valid
 
 
+def prepare_centroid(const double[::1] mz, const float[::1] intensity):
+    """Return double-precision peak input, or None for the general path."""
+    cdef Py_ssize_t k, n = mz.shape[0]
+    cdef double previous, mass, value
+    cdef bint valid = True
+    cdef double[::1] out
+    if not n or n != intensity.shape[0] or mz[0] <= 0.:
+        return None
+    result = np.empty(n, dtype=np.float64)
+    out = result
+    previous = mz[0]
+    with nogil:
+        for k in range(n):
+            mass, value = mz[k], intensity[k]
+            if mass < previous or not isfinite(mass) or not isfinite(value) or value < 0.:
+                valid = False
+                break
+            previous = mass
+            out[k] = value
+    return result if valid else None
+
+
 cdef int _nearest(const double* x, const float* y, Py_ssize_t n, const double* targets,
                    const Py_ssize_t* order, Py_ssize_t m, double ppm, float* row) except -1 nogil:
     cdef Py_ssize_t i = 0, j, k
@@ -79,36 +102,41 @@ def nearest(const double[::1] x, const float[::1] y, const double[::1] targets,
             _nearest(&x[0], &y[0], n, &targets[0], &order[0], m, ppm, &row[0])
 
 
+cdef int _legacy_max(const double* x, const float* y, Py_ssize_t n, const double* targets,
+                      const Py_ssize_t* order, Py_ssize_t m, double ppm, float* row) except -1 nogil:
+    cdef Py_ssize_t i, j = 0, selected, col
+    cdef double mass, left, right
+    for i in range(n):
+        mass = x[i]
+        if not isfinite(mass):
+            continue
+        if j and targets[j-1] >= mass:
+            # Unsorted file peaks can move the lower bound backwards.
+            j = _seek(targets, j, 0, mass, True)
+        else:
+            j = _seek(targets, m, j, mass, m > 32*n)
+        left = fabs(mass - targets[j-1]) / targets[j-1] * 1.e6 if j else INFINITY
+        right = fabs(mass - targets[j]) / targets[j] * 1.e6 if j < m else INFINITY
+        selected = j - 1 if left <= right else j
+        if selected < 0 or selected >= m or not (left <= ppm or right <= ppm):
+            continue
+        col = order[selected]
+        if col < 0 or col >= m:
+            raise IndexError("Invalid EIC column.")
+        if y[i] >= row[col] or y[i] != y[i]:
+            row[col] = y[i]
+    return 0
+
+
 def legacy_max(const double[::1] x, const float[::1] y, const double[::1] targets,
                const Py_ssize_t[::1] order, double ppm, float[::1] row):
     """Assign each peak to its closest target in ppm and retain each target's maximum."""
     cdef Py_ssize_t n = x.shape[0], m = targets.shape[0]
-    cdef Py_ssize_t i, j = 0, selected, col
-    cdef double mass, left, right
     if n != y.shape[0] or m != row.shape[0] or m != order.shape[0]:
         raise ValueError("Invalid centroid array dimensions.")
-    if not m:
-        return
-    with nogil:
-        for i in range(n):
-            mass = x[i]
-            if not isfinite(mass):
-                continue
-            if j and targets[j-1] >= mass:
-                # Unsorted file peaks can move the lower bound backwards.
-                j = _seek(&targets[0], j, 0, mass, True)
-            else:
-                j = _seek(&targets[0], m, j, mass, m > 32*n)
-            left = fabs(mass - targets[j-1]) / targets[j-1] * 1.e6 if j else INFINITY
-            right = fabs(mass - targets[j]) / targets[j] * 1.e6 if j < m else INFINITY
-            selected = j - 1 if left <= right else j
-            if selected < 0 or selected >= m or not (left <= ppm or right <= ppm):
-                continue
-            col = order[selected]
-            if col < 0 or col >= m:
-                raise IndexError("Invalid EIC column.")
-            if y[i] >= row[col] or y[i] != y[i]:
-                row[col] = y[i]
+    if m and n:
+        with nogil:
+            _legacy_max(&x[0], &y[0], n, &targets[0], &order[0], m, ppm, &row[0])
 
 
 cdef bint _sample(const double* x, const float* y, Py_ssize_t n, const double* targets,
@@ -117,10 +145,12 @@ cdef bint _sample(const double* x, const float* y, Py_ssize_t n, const double* t
     cdef Py_ssize_t i = 0, j, k
     cdef bint sparse = n > 32*m
     cdef double t, radius, value, sample, d, left, slope
+    cdef double previous = x[0]
     cdef double tail[128]
     for k in range(n):
-        if not isfinite(x[k]) or not isfinite(y[k]) or (mode == 4 and y[k] < 0):
+        if x[k] < previous or not isfinite(x[k]) or not isfinite(y[k]) or (mode == 4 and y[k] < 0):
             return False
+        previous = x[k]
     for j in range(m):
         t = targets[j]
         if order[j] < 0 or order[j] >= m:
@@ -250,7 +280,7 @@ cdef class ScanBatch:
 
     def eic(self, const double[::1] targets, const Py_ssize_t[::1] order, double ppm,
             int mode, double sigma, float[:, ::1] out):
-        """Negative mode matches centroids. Return only rows needing scalar fallback."""
+        """Mode -1 matches nearest centroids, -2 assigns peaks to targets by ppm."""
         cdef Py_ssize_t i, k, m = targets.shape[0]
         cdef Scan s
         cdef bint valid
@@ -261,7 +291,9 @@ cdef class ScanBatch:
             for i in range(self.count):
                 s = self.scans[i]
                 valid = s.n > 0
-                if valid and mode < 0:
+                if valid and mode == -2:
+                    _legacy_max(s.x, s.y, s.n, &targets[0], &order[0], m, ppm, &out[i,0])
+                elif valid and mode == -1:
                     for k in range(1, s.n):
                         if not s.x[k] >= s.x[k-1]:
                             valid = False

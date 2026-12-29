@@ -9,7 +9,8 @@ except (ImportError, OSError):
 
 def _supports_scan_batches(module):
     batch = getattr(module, "ScanBatch", None)
-    return (hasattr(module, "legacy_max") and hasattr(module, "pulse_boundaries")
+    required = ("legacy_max", "pulse_boundaries", "prepare_centroid", "centroid_eic", "spectrum_mad")
+    return (all(hasattr(module, key) for key in required)
             and all(hasattr(batch, key) for key in ("eic", "prepare_sum", "add_tile")))
 
 

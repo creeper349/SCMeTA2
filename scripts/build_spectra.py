@@ -10,7 +10,7 @@ import sysconfig
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "scMM" / "file"
-SOURCES = ("_spectra.pyx", "_centroids.pxi", "_overlap.pxi", "_sum_profile.h")
+SOURCES = ("_spectra.pyx", "_centroids.pxi", "_overlap.pxi", "_spectrum_mad.pxi", "_sum_profile.h")
 
 
 def _probe(binary, *, check=False):
@@ -20,6 +20,7 @@ spec = importlib.util.spec_from_file_location('_spectra', sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 mod.ScanBatch.eic, mod.ScanBatch.prepare_sum, mod.ScanBatch.add_tile, mod.legacy_max, mod.pulse_boundaries
+mod.prepare_centroid, mod.centroid_eic, mod.spectrum_mad
 """
     return subprocess.run([sys.executable, "-I", "-B", "-c", code, binary], check=check,
                           stderr=None if check else subprocess.DEVNULL).returncode == 0

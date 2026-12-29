@@ -76,7 +76,8 @@ class BackgroundJob:
         self.title = title
         self.applied = False
         self.result_applied = False
-        self.thread = Thread(target=self._run, args=(function,), daemon=True, name="scmm-analysis")
+        from contextvars import copy_context
+        self.thread = Thread(target=copy_context().run, args=(self._run, function), daemon=True, name="scmm-analysis")
 
     def start(self):
         try:

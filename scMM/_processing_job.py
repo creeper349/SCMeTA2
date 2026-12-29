@@ -198,6 +198,9 @@ def _runner(workflow, default=None):
 
 
 def extract(config, workflow, assets, progress):
+    from .workflow.registry import packages
+    from .processing_graph import execution_order
+    from contextlib import nullcontext
     from .file.data import CyESIData
 
     output = Path(config.output_path).expanduser()
@@ -210,7 +213,12 @@ def extract(config, workflow, assets, progress):
             (scratch / f"asset-{index}").write_bytes(content)
         request = dict(config=asdict(replace(config, output_path=str(staged))), workflow=workflow,
                        assets=list(assets), destination=str(output.parent.resolve()))
-        with _runner(workflow, config.parallel_workers) as run:
+        archives = packages(n for n, _ in execution_order(workflow)) if workflow and workflow.get("nodes") else ()
+        if archives:
+            request["plugin_count"] = len(archives)
+            for index, content in enumerate(archives):
+                (scratch / f"plugin-{index}.zip").write_bytes(content)
+        with nullcontext(_run_worker) if archives else _runner(workflow, config.parallel_workers) as run:
             run(request, scratch, progress)
             progress.check()
             data = CyESIData.read(staged)
@@ -226,6 +234,9 @@ def _main(scratch, *, service=False):
         from .workflows import ProcessingConfig, run_processing
 
         config = ProcessingConfig(**request["config"])
+        if count := request.get("plugin_count"):
+            from .workflow.registry import restore
+            restore((scratch / f"plugin-{i}.zip").read_bytes() for i in range(count))
         stage = str(Path(config.output_path).parent)
         assets = {key: (scratch / f"asset-{i}").read_bytes() for i, key in enumerate(request["assets"])}
         with (scratch / "progress.jsonl").open("a", encoding="utf-8", buffering=1) as events:

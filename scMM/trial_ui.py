@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .i18n import tr
-from .processing_graph import NODE_TYPES, execution_order, workflow_template
+from .i18n import current_language, tr
+from .processing_graph import execution_order, node_types, workflow_template
 from .trial_metrics import control_signal, evaluate, thresholds
 from .trial_compare import grid_values as _grid_values, method_for_row as _method_for_row
 from .trial_ions import custom_ions as _custom_ions, ion_controls, ion_defaults
@@ -65,7 +65,7 @@ def _paths(text):
 
 def _copy_formal(state, draft):
     draft.replace_method(
-        state.get("workflow_graph", workflow_template()),
+        state.get("workflow_graph", workflow_template(modern=True)),
         state.get("workflow_auto_acquisition"),
         state.get("workflow_assets"),
     )
@@ -218,9 +218,10 @@ def _setup(st, draft, terminal):
             draft.pop("pair_pending")
             st.rerun()
     run, partial, save = st.columns(3)
-    start = run.button("完整试算", type="primary", key="trial_run", width="stretch", disabled=not selected)
+    blocked = not selected or bool(draft.get("workflow_plugin_error"))
+    start = run.button("完整试算", type="primary", key="trial_run", width="stretch", disabled=blocked)
     stop = partial.button(
-        "运行至选中节点", key="trial_partial", width="stretch", disabled=not selected or node_id not in active
+        "运行至选中节点", key="trial_partial", width="stretch", disabled=blocked or node_id not in active
     )
     if save.button(
         "应用草稿到文件处理",
@@ -719,13 +720,14 @@ def _pin(st, draft):
 
 
 def _difference(a, b):
+    catalogs = [node_types(graph, language=current_language()) for graph in (a, b)]
     before = {n["id"]: n for n in a["nodes"]}
     after = {n["id"]: n for n in b["nodes"]}
     changes = []
     for key in dict.fromkeys([*before, *after]):
         old, new = before.get(key, {}), after.get(key, {})
         if old.get("kind") != new.get("kind"):
-            kinds = [tr(NODE_TYPES[n["kind"]][0]) if n else "—" for n in (old, new)]
+            kinds = [tr(catalog[n["kind"]][0]) if n else "—" for catalog, n in zip(catalogs, (old, new))]
             changes.append(dict(node=key, field=tr("节点类型"), A=kinds[0], B=kinds[1]))
             continue
         left, right = old.get("parameters", {}), new.get("parameters", {})
@@ -744,13 +746,14 @@ def _pair_changes(a, b):
     graphs = []
     for snapshot in (a, b):
         nodes = []
+        catalog = node_types(snapshot["graph"], language=current_language())
         for node, inputs in execution_order(resolve_node_settings(snapshot["graph"], {})):
             key = node["id"]
-            names[key] = tr(NODE_TYPES[node["kind"]][0]) + " · " + key
+            names[key] = tr(catalog[node["kind"]][0]) + " · " + key
             params = dict(node["parameters"])
             if "reference_height" in params:
                 mode, value, overrides = reference_height_settings(params["reference_height"])
-                title = tr({"off": "关闭", "manual": "手动赋值", "quantile": "非零 EIC 分位数", "noise": "仪器噪声倍数"}[mode])
+                title = tr({"off": "关闭", "manual": "手动赋值", "quantile": "非零信号分位数", "noise": "仪器噪声倍数"}[mode])
                 parts = [title]
                 if value is not None:
                     parts.append(str(value))
@@ -758,7 +761,7 @@ def _pair_changes(a, b):
                 params["reference_height"] = " · ".join(parts)
             params["输入连接"] = ", ".join(f"{port} ← {src}" for port, src in sorted(inputs.items()))
             nodes.append(dict(node, parameters=params))
-        graphs.append(dict(nodes=nodes))
+        graphs.append(dict(nodes=nodes, extensions=snapshot["graph"].get("extensions", {})))
     changes = _difference(*graphs)
     for key in names:
         first, second = (snap.get("assets", {}).get(key) for snap in (a, b))
@@ -991,7 +994,10 @@ def render_optimization(st, get_terminal):
     warning = draft.result.get("warning")
     if warning:
         if warning.startswith(("No confirmed cell frames", "The cell-window operation returned no confirmed windows")):
-            st.warning("没有通过确认的细胞窗口。请查看参考离子 EIC，核对参考 m/z、细胞与基线比值、最低脉冲强度和参考 SNR。")
+            if any("ref_labels" in record for record in draft.result["files"].values()):
+                st.warning("没有通过确认的细胞窗口。请查看参考信号曲线，核对细胞与基线比值、最低脉冲强度和参考信号 SNR。")
+            else:
+                st.warning("没有通过确认的细胞窗口。请查看参考离子 EIC，核对参考 m/z、细胞与基线比值、最低脉冲强度和参考 SNR。")
         else:
             st.warning(warning)
     files = draft.result["files"]

@@ -24,9 +24,9 @@ PARAMETERS = {
     "snr": ("Feature SNR", 0.0, 1000.0, "2:8:1"),
     "max_zero": ("最大零值比例", 0.0, 1.0, "0.95, 0.98, 0.99, 0.995, 0.9985, 0.9999"),
     "cell_threshold": ("细胞与基线比值", 0.0, 100000.0, "3, 5, 7, 10"),
-    "reference_snr_threshold": ("参考离子最低 SNR", 0.0, 1000.0, "2, 3, 4, 5"),
+    "reference_snr_threshold": ("参考信号最低 SNR", 0.0, 1000.0, "2, 3, 4, 5"),
     "multiplier": ("仪器噪声倍数", 1.0e-6, np.inf, "3, 5, 7"),
-    "quantile": ("非零 EIC 分位数", 0.0, 1.0, "0.1, 0.25, 0.5"),
+    "quantile": ("非零信号分位数", 0.0, 1.0, "0.1, 0.25, 0.5"),
     "height": ("最低脉冲强度", 0.0, np.inf, "0, 1000, 5000"),
     "ppm_tol": ("EIC 匹配容差 (ppm)", 0.01, 1000.0, "5, 10, 15"),
     "ms_peak_snr_threshold": ("总谱峰 SNR", 0.0, 1000.0, "5, 10, 15"),
@@ -35,6 +35,7 @@ NODE_KINDS = {
     "cells": ("cell_threshold", "reference_snr_threshold", "multiplier", "quantile", "height"),
     "pick_mz": ("ms_peak_snr_threshold",),
     "eic": ("ppm_tol",),
+    "reference_signal": ("ppm_tol",),
 }
 HEIGHT = {"multiplier": "noise", "quantile": "quantile", "height": "manual"}
 
@@ -87,6 +88,7 @@ def control_limits(files, ions, ppm, settings):
         columns = matched.column.to_numpy(int)
         confirmed = np.asarray(record["confirmed"], dtype=bool)
         data = {k: record[k][np.ix_(confirmed, columns)] for k in ("snr", "intensity")}
+        data["algorithms"] = record.get("algorithms", {})
         hits, _, zeros = detections(data, snr_min)
         scores = record["score"][columns]
         called = feature_mask(scores, zeros, max_zero, min_score) & hits.any(axis=0)
@@ -138,9 +140,22 @@ def scan_default(field, limits, dimensions=1):
 
 
 def scan_nodes(graph):
+    from .processing_graph import node_types
+
+    catalog = node_types(graph)
     choices = {}
-    for node, _ in execution_order(graph):
+    aggregate = set()
+    for node, inputs in execution_order(graph):
+        params = node["parameters"]
+        if catalog[node["kind"]][1] == "signal" and (
+            node["kind"] != "reference_signal" or params.get("signal_kind", "single_mz") != "single_mz"
+            or params.get("algorithms", {}).get("reference_signal")
+        ):
+            aggregate.add(node["id"])
+            continue
         for name in NODE_KINDS.get(node["kind"], ()):
+            if name == "multiplier" and inputs["eic"] in aggregate:
+                continue
             choices.setdefault(name, []).append(node["id"])
     return choices
 

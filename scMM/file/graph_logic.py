@@ -141,7 +141,8 @@ def combine_detections(branches, operation):
 
     labeled = np.zeros_like(entries[0]["labeled_mask"])
     peaks = np.empty(len(windows), dtype=int)
-    scores = [entry["reference_ratio"].mean(axis=1) for entry in entries]
+    scores = [entry["logic_score"] if "logic_score" in entry else entry["reference_ratio"].mean(axis=1)
+              for entry in entries]
     support = []
     for entry, score in zip(entries, scores):
         confirmed = np.r_[False, entry["reference_confirmed"]]
@@ -172,7 +173,10 @@ def combine_detections(branches, operation):
         apex.append(ref_apex)
         snr.append(ref_snr)
         fwhm.append(ref_fwhm)
-        labels.extend(f"{mass:.6f}".rstrip("0").rstrip(".") + f"_{branch}" for mass in entry["reference_mz_matched"])
+        source_labels = entry.get("reference_labels")
+        if source_labels is None:
+            source_labels = [f"{mass:.6f}".rstrip("0").rstrip(".") for mass in entry["reference_mz_matched"]]
+        labels.extend(f"{label}_{branch}" for label in source_labels)
 
     result = {key: np.concatenate([entry[key] for entry in entries], axis=-1)
               for key in ("reference_signal", "reference_ratio", "reference_mz_matched", "reference_ppm_error")}
@@ -183,14 +187,27 @@ def combine_detections(branches, operation):
         noise_exclusion_mask=np.logical_or.reduce([entry.get("noise_exclusion_mask", entry["cell_mask"]) for entry in entries]),
         reference_apex_frames=np.column_stack(apex), reference_peak_snr=np.column_stack(snr),
         reference_peak_fwhm_s=np.column_stack(fwhm),
-        reference_indices=np.arange(len(labels)), reference_labels=labels,
+        reference_indices=np.arange(len(labels)), reference_labels=labels, logic_score=score,
         reference_snr_threshold=thresholds.pop() if len(thresholds) == 1 else None,
         reference_noise_floor=max(entry["reference_noise_floor"] for entry in entries),
     )
     regions = {entry.get("cell_region", "half_height") for entry in entries}
     result["cell_region"] = regions.pop() if len(regions) == 1 else "combined"
-    if all("reference_passed" in entry for entry in entries):
-        joint = sum(reference_frame_scores(entry) for entry in entries)
+    if any("reference_signals" in entry for entry in entries):
+        signals = []
+        for branch, entry in branches.items():
+            if "reference_signals" in entry:
+                signals.extend(entry["reference_signals"])
+            else:
+                signals.extend({"id": f"mz_{mass:.12g}", "kind": "single_mz", "mz": float(mass),
+                                "label": f"m/z {mass:.6f}".rstrip("0").rstrip(".")}
+                               for mass in entry["reference_mz_matched"])
+        result["reference_signals"] = signals
+    if all("reference_passed" in entry or "joint_scores" in entry for entry in entries):
+        joint = sum(entry["joint_scores"] if "joint_scores" in entry else reference_frame_scores(entry)
+                    for entry in entries)
+        joint[labeled == 0] = 0.
+        result["joint_scores"] = joint
         result["quantification_frames"] = shared_reference_frames(result, joint)
     else:
         result["quantification_frames"] = peaks

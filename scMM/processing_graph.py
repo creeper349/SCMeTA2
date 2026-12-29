@@ -6,6 +6,7 @@ from math import isfinite
 import re
 
 from .overlap_settings import FIT_DEFAULTS
+from .workflow.registry import HOOKS, available
 
 
 OVERLAP_DEFAULTS = {"overlap_deconvolution": False, "overlap_distance_fwhm": 2.0,
@@ -34,7 +35,11 @@ NODE_TYPES = {
     "quantify": ("定量并输出 H5AD", "result", {"peaks": "peaks"},
                  ("max_zero_fraction", "feature_enrichment_min", "feature_merge_ppm", "frame_metadata")),
 }
-PORT_LABELS = {"frames": "质谱帧", "spectrum": "质谱图", "mz": "目标 m/z", "eic": "EIC",
+NODE_TYPES["reference_signal"] = (
+    "提取参考信号", "signal", {"frames": "frames"},
+    ("signal_kind", "reference_mz", "range_min", "range_max", *NODE_TYPES["eic"][3]),
+)
+PORT_LABELS = {"frames": "质谱帧", "spectrum": "质谱图", "mz": "目标 m/z", "eic": "EIC", "signal": "参考信号",
                "cells": "细胞窗口", "peaks": "降噪后的特征", "result": "H5AD"}
 
 COMMON_PARAMETERS = (
@@ -55,9 +60,48 @@ EIC_DEFAULTS = {"extraction_method": "centroid", "window_reduction": "sum", "gau
                 **OVERLAP_DEFAULTS}
 PRESET_EIC_SETTINGS = {"extraction_method": "centroid", "centroid_match": "nearest", "reuse_file_centroids": True}
 NODE_DEFAULTS = {"cell_region": "half_height", "feature_aggregation": "max",
+                 "signal_kind": "single_mz", "range_min": 700., "range_max": 900.,
                  "files": None, "merge_file_candidates": False, "logic_operation": "OR", "target_merge_ppm": 10., "reference_height": None,
                  "mass_expression": "", "file_workers": 1, "compute_threads": 0, "denoise_execution": "auto"}
 MASS_LIST_NODES = {"merge_mz", "target_merge"}
+
+
+def node_types(graph=None, *, language="zh_CN"):
+    """Include installed nodes and the saved ports of unavailable extensions."""
+    catalog = NODE_TYPES.copy()
+    entries = {item.id: item.descriptor() for item in available("node").values()}
+    for token, spec in (graph or {}).get("extensions", {}).items():
+        if token.startswith("node/") and "." in token and spec:
+            entries.setdefault(token[5:], spec)
+    for key, spec in entries.items():
+        label = spec.get("label", key)
+        if isinstance(label, dict):
+            label = label.get(language, label.get("en", key))
+        catalog[key] = label, spec["output"], spec["inputs"], tuple(spec.get("parameters", {}))
+    return catalog
+
+
+def feature_path(plan):
+    """Trace feature inputs through plugin transformations on the output path."""
+    nodes = {node["id"]: (node, inputs) for node, inputs in plan}
+
+    def ancestor(key, kind):
+        pending = deque([key])
+        seen = set()
+        while pending:
+            current = pending.popleft()
+            node, wires = nodes[current]
+            if node["kind"] == kind:
+                return node, wires
+            if current not in seen:
+                seen.add(current)
+                pending.extend(wires.values())
+        raise ValueError(f"{key} 缺少上游节点 / Missing upstream node: {kind}")
+
+    denoise, inputs = ancestor(plan[-1][1]["peaks"], "denoise")
+    eic, sources = ancestor(inputs["eic"], "eic")
+    frames, _ = ancestor(sources["frames"], "frames")
+    return denoise, inputs, eic, sources, frames
 
 
 THREADED_NODES = {kind for kind, spec in NODE_TYPES.items() if "compute_threads" in spec[3]}
@@ -172,7 +216,7 @@ WORKFLOW_TEMPLATES = {
 DEFAULT_WORKFLOW_TEMPLATE = "cells"
 
 
-def workflow_template(template=DEFAULT_WORKFLOW_TEMPLATE):
+def workflow_template(template=DEFAULT_WORKFLOW_TEMPLATE, *, modern=False):
     if template == "cells":
         nodes = [
             ("frames", "frames", 24, 181), ("reference", "reference_mz", 24, 24),
@@ -202,10 +246,13 @@ def workflow_template(template=DEFAULT_WORKFLOW_TEMPLATE):
             ("features", "cells", "eic"), ("features", "denoise", "eic"),
             ("cells", "denoise", "cells"), ("denoise", "output", "peaks"),
         ]
+    if modern and template == "cells":
+        nodes = [nodes[0], ("reference", "reference_signal", 210, 24), *nodes[3:]]
+        wires = [("frames", "reference", "frames"), ("reference", "cells", "eic"), *wires[3:]]
     if template in {"union", "independent"}:
         nodes = [(key, "sum_file_spectra" if kind == "sum_spectra" else kind, x, y)
                  for key, kind, x, y in nodes]
-    settings = {"frames": {"files": None}, "eic": PRESET_EIC_SETTINGS,
+    settings = {"frames": {"files": None}, "eic": PRESET_EIC_SETTINGS, "reference_signal": PRESET_EIC_SETTINGS,
                 "sum_file_spectra": {"merge_file_candidates": template == "union"}}
     return {
         "format": "scmm-workflow", "version": 1,
@@ -329,14 +376,24 @@ def read_workflow(graph, *, reference_mz=None):
     if not isinstance(graph.get("name"), str) or not isinstance(graph.get("nodes"), list) or not isinstance(graph.get("connections"), list):
         raise ValueError("A workflow must include a name, nodes and connections.")
     graph = upgrade_pulse_settings(graph)
+    catalog = node_types(graph)
     _check_parameters(graph.get("parameters", {}), COMMON_PARAMETERS)
     nodes = {}
     for node in graph["nodes"]:
         key, kind = node.get("id"), node.get("kind")
-        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key) or key in nodes or kind not in NODE_TYPES:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key) or key in nodes or kind not in catalog:
             raise ValueError("Invalid or duplicate workflow node.")
-        allowed = NODE_TYPES[kind][3] + (("feature_snr",) if kind == "quantify" else ())
+        if any(type(node.get(axis)) not in {int, float} or not isfinite(node[axis]) or node[axis] < 0 for axis in ("x", "y")):
+            raise ValueError("Workflow nodes require valid canvas positions.")
+        nodes[key] = node
+        allowed = catalog[kind][3] + (("feature_snr",) if kind == "quantify" else ())
+        if kind in HOOKS:
+            allowed += ("algorithms",)
         params = node.get("parameters", {})
+        if "." in kind:
+            if params.keys() - set(allowed):
+                raise ValueError(f"Unknown settings for {kind}.")
+            continue
         _check_parameters(params, allowed)
         if "merge_file_candidates" in params and not isinstance(params["merge_file_candidates"], bool):
             raise ValueError("Invalid per-file candidate merge setting.")
@@ -346,22 +403,20 @@ def read_workflow(graph, *, reference_mz=None):
             not isinstance(files, list) or not all(isinstance(path, str) and path for path in files)
         ):
             raise ValueError("Frame file selection requires a list of file paths.")
-        if any(type(node.get(axis)) not in {int, float} or not isfinite(node[axis]) or node[axis] < 0 for axis in ("x", "y")):
-            raise ValueError("Workflow nodes require valid canvas positions.")
-        nodes[key] = node
     connected = set()
     for wire in graph["connections"]:
         src, dst, port = (wire.get(field) for field in ("source", "target", "port"))
         if src not in nodes or dst not in nodes:
             raise ValueError("A connection references a missing node.")
         source_kind, target_kind = nodes[src]["kind"], nodes[dst]["kind"]
-        source_type = NODE_TYPES[source_kind][1]
-        expected = NODE_TYPES[target_kind][2].get(port)
+        source_type = catalog[source_kind][1]
+        expected = catalog[target_kind][2].get(port)
+        if target_kind == "cells" and port == "eic" and source_type == "signal":
+            expected = "signal"
         if target_kind in MASS_LIST_NODES and isinstance(port, str) and re.fullmatch(r"mz_[1-9][0-9]{0,5}", port):
             if target_kind != "merge_mz" or port != "mz_1":
                 expected = "mz"
-        if (source_type != expected or (dst, port) in connected
-                or (target_kind == "cell_logic" and source_kind != "cells")):
+        if source_type != expected or (dst, port) in connected:
             raise ValueError(f"Invalid connection to {dst}.{port}.")
         connected.add((dst, port))
     inherited = graph.get("parameters", {}).get("reference_mz", reference_mz)
@@ -396,6 +451,7 @@ def read_workflow(graph, *, reference_mz=None):
 
 def execution_order(graph):
     graph = read_workflow(graph)
+    catalog = node_types(graph)
     nodes = {node["id"]: node for node in graph["nodes"]}
     parents, children = defaultdict(dict), defaultdict(list)
     for wire in graph["connections"]:
@@ -426,14 +482,14 @@ def execution_order(graph):
         if key not in active:
             continue
         node = nodes[key]
-        required = set(NODE_TYPES[node["kind"]][2])
+        required = set(catalog[node["kind"]][2])
         if node["kind"] in {"sum_spectra", "sum_file_spectra"}:
             required.remove("cells")
         if node["kind"] == "merge_mz" and parents[key]:
             required.clear()
         if missing := required - parents[key].keys():
-            ports = ", ".join(PORT_LABELS[NODE_TYPES[node["kind"]][2][port]] for port in sorted(missing))
-            raise ValueError(f"{NODE_TYPES[node['kind']][0]}缺少输入：{ports}")
+            ports = ", ".join(PORT_LABELS[catalog[node["kind"]][2][port]] for port in sorted(missing))
+            raise ValueError(f"{catalog[node['kind']][0]}缺少输入：{ports}")
         minimum = {"target_merge": 2, "cell_logic": 2, "merge_mz": 1}.get(node["kind"])
         if minimum is not None and (len(parents[key]) < minimum or len(set(parents[key].values())) != len(parents[key])):
             label = NODE_TYPES[node["kind"]][0]
@@ -447,19 +503,16 @@ def execution_order(graph):
 
 
 def parameters_file(graph, common):
+    catalog = node_types(graph)
     return {"format": "scmm-parameters", "version": 1, "parameters": common,
             "nodes": {node["id"]: {"kind": node["kind"], "parameters": node.get("parameters", {})}
-                      for node in graph["nodes"] if NODE_TYPES[node["kind"]][3]}}
+                       for node in graph["nodes"] if catalog[node["kind"]][3]}}
 
 
 def feature_eic_settings(graph):
     """Return the feature EIC and frame settings of the active extraction path."""
     plan = execution_order(graph)
-    nodes = {node["id"]: (node, inputs) for node, inputs in plan}
-    output_inputs = plan[-1][1]
-    _, denoise_inputs = nodes[output_inputs["peaks"]]
-    eic, eic_inputs = nodes[denoise_inputs["eic"]]
-    frames, _ = nodes[eic_inputs["frames"]]
+    _, _, eic, _, frames = feature_path(plan)
     common = graph.get("parameters", {})
     effective = graph.get("effective_node_parameters", {})
     return tuple({**common, **node.get("parameters", {}), **effective.get(node["id"], {})}
@@ -559,7 +612,10 @@ def reference_sources(graph, node_id):
         groups = [collect(inputs[port], seen | {key}) for port in ports]
         return [item for group in groups for item in group] if all(groups) else []
 
-    return collect(incoming[incoming[node_id].get("eic")].get("mz"), set())
+    source = incoming[node_id].get("eic")
+    if source in nodes and node_types(graph)[nodes[source]["kind"]][1] == "signal":
+        return [nodes[source]]
+    return collect(incoming[source].get("mz"), set())
 
 
 def resolve_node_settings(graph, defaults):
@@ -569,18 +625,46 @@ def resolve_node_settings(graph, defaults):
     if "trim_half_height" in defaults:
         defaults = upgrade_pulse_settings({"parameters": defaults})["parameters"]
     inherited = {**NODE_DEFAULTS, **OVERLAP_DEFAULTS, **defaults, **common}
+    catalog = node_types(graph)
     for node in graph["nodes"]:
         individual = node.get("parameters", {})
-        settings = {name: inherited[name] for name in NODE_TYPES[node["kind"]][3] if name in inherited}
+        if "." in node["kind"]:
+            spec = available("node").get(node["kind"])
+            node["parameters"] = {**(spec.defaults if spec else {}), **individual}
+            continue
+        settings = {name: inherited[name] for name in catalog[node["kind"]][3] if name in inherited}
         if node["kind"] == "cells" and reference_sources(graph, node["id"]) and "reference_mz" not in individual:
             settings.pop("reference_mz", None)
         node["parameters"] = {**settings, **individual}
+        if node["kind"] == "reference_signal":
+            params = node["parameters"]
+            if params.get("reference_mz"):
+                masses = _reference_masses(params["reference_mz"])
+                if len(masses) != 1:
+                    raise ValueError("每个参考信号节点可指定一个 m/z。")
+                params["reference_mz"] = masses[0]
         if node["kind"] == "frames":
             node["parameters"]["centroid_profile"] = {
                 **CENTROID_PROFILE_DEFAULTS, **(defaults.get("centroid_profile") or {}),
                 **(common.get("centroid_profile") or {}), **(individual.get("centroid_profile") or {}),
             }
     return read_workflow(graph)
+
+
+def _legacy_reference_pair(graph, reference):
+    """Keep simultaneous multi-ion detection when importing an older parameter file."""
+    settings = reference["parameters"]
+    reference.update(id="reference_eic", kind="eic",
+                     parameters={k: v for k, v in settings.items() if k in NODE_TYPES["eic"][3]})
+    for edge in graph["connections"]:
+        for endpoint in ("source", "target"):
+            if edge[endpoint] == "reference":
+                edge[endpoint] = "reference_eic"
+    graph["nodes"].insert(graph["nodes"].index(reference), {
+        "id": "reference", "kind": "reference_mz", "x": max(0, reference["x"] - 186),
+        "y": reference["y"], "parameters": {},
+    })
+    graph["connections"].insert(1, {"source": "reference", "target": "reference_eic", "port": "mz"})
 
 
 def apply_parameters(graph, profile):
@@ -591,13 +675,26 @@ def apply_parameters(graph, profile):
     _check_parameters(common, COMMON_PARAMETERS)
     graph = deepcopy(graph)
     entries = profile.get("nodes", {})
+    catalog = node_types(graph)
+    reference = next((n for n in graph["nodes"] if n["id"] == "reference" and n["kind"] == "reference_signal"), None)
+    if reference and entries.get("reference", {}).get("kind") == "reference_mz":
+        settings = entries["reference"]["parameters"]
+        masses = settings.get("reference_mz", common.get("reference_mz"))
+        if masses and len(_reference_masses(masses)) > 1:
+            _legacy_reference_pair(graph, reference)
+        else:
+            entries = entries.copy()
+            entries["reference"] = {"kind": "reference_signal", "parameters": {
+                **entries.pop("reference_eic", {}).get("parameters", {}), **settings, "signal_kind": "single_mz"}}
     explicit = {}
     skipped = set(entries)
     for node in graph["nodes"]:
         key, kind = node["id"], node["kind"]
         entry = entries.get(key, {})
         if entry.get("kind") == kind:
-            allowed = NODE_TYPES[kind][3] + (("feature_snr",) if kind == "quantify" else ())
+            allowed = catalog[kind][3] + (("feature_snr",) if kind == "quantify" else ())
+            if kind in HOOKS:
+                allowed += ("algorithms",)
             _check_parameters(entry["parameters"], allowed)
             explicit[key] = entry["parameters"].copy()
             skipped.discard(key)
@@ -616,7 +713,7 @@ def apply_parameters(graph, profile):
         key, kind = node["id"], node["kind"]
         current = node.get("parameters", {})
         overrides = explicit.get(key, {})
-        inherited = {name: common[name] for name in NODE_TYPES[kind][3] if name in common}
+        inherited = {name: common[name] for name in catalog[kind][3] if name in common and "." not in kind}
         if kind == "quantify" and _legacy_zero_filter(overrides, inherited):
             inherited["feature_enrichment_min"] = -1.
         if kind == "cells" and reference_sources(graph, key) and "reference_mz" not in overrides:
@@ -629,4 +726,7 @@ def apply_parameters(graph, profile):
 
 
 def config_json(document):
+    if document.get("format") == "scmm-workflow":
+        from .workflow.registry import describe
+        document = describe(document)
     return json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False)

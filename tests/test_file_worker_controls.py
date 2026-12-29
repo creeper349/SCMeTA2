@@ -76,13 +76,13 @@ page_data()
     app.radio[0].set_value(app.radio[0].options[2]).run()
     assert select("features").value == "manual"
     assert counts()["features"] == 3
-    select("reference_eic").set_value("auto").run()
-    assert counts()["reference_eic"] == 0
+    select("reference").set_value("auto").run()
+    assert counts()["reference"] == 0
     select("spectrum").set_value("auto").run()
     select("denoise").set_value("manual").run()
     assert counts()["spectrum"] == 0 and counts()["denoise"] == 2
     assert select("features").value == "manual"
     assert app.number_input(key="workflow_node_0_features_file_workers").value == 3
     select("features").set_value("off").run()
-    assert counts()["features"] == 1 and counts()["reference_eic"] == 0
+    assert counts()["features"] == 1 and counts()["reference"] == 0
     assert not app.exception

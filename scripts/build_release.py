@@ -23,7 +23,7 @@ def release_files():
     files = {name: ROOT / name for name in ROOT_FILES}
     # The Windows installer creates a CPython 3.11 x64 environment.
     binary = ROOT / "scMM/file/_spectra.cp311-win_amd64.pyd"
-    sources = [binary.parent / f for f in ("_spectra.pyx", "_centroids.pxi", "_overlap.pxi", "_sum_profile.h")]
+    sources = [binary.parent / f for f in ("_spectra.pyx", "_centroids.pxi", "_overlap.pxi", "_spectrum_mad.pxi", "_sum_profile.h")]
     if binary.is_file() and all(src.stat().st_mtime <= binary.stat().st_mtime for src in sources):
         files[binary.relative_to(ROOT).as_posix()] = binary
     else:

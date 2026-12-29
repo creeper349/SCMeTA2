@@ -8,8 +8,11 @@ from .plugins import PluginRegistry
 
 
 def registry(st):
+    from .workflow.registry import bind
+
     if "plugin_registry" not in st.session_state:
         st.session_state.plugin_registry = PluginRegistry()
+    bind(st.session_state.plugin_registry)
     return st.session_state.plugin_registry
 
 

@@ -94,9 +94,27 @@ def _cache_array(array):
         return mapped
 
 
+def _record_references(record, masses, values, signals):
+    """Keep signal columns aligned through branch joins, including mass-free channels."""
+    if signals:
+        if not len(masses):
+            masses = np.full(values.shape[1], np.nan)
+        labels = [entry["label"] for entry in signals]
+        record["ref_labels"] = [f"{label} · {entry['id']}" if labels.count(label) > 1 else label
+                               for label, entry in zip(labels, signals)]
+    else:
+        record.pop("ref_labels", None)
+    record.update(ref_mz=masses, ref_eic=values)
+
+
 def _diagnostics(data, detection, refs, params, backend):
     # Reuse the production block size for the same float32 background reduction.
-    matches, _, found = reference_matches(np.asarray(data.columns), refs, params["ppm_tol"])
+    refs = np.asarray(refs, dtype=float)
+    finite = np.isfinite(refs)
+    matches = np.zeros(len(refs), dtype=np.intp)
+    found = np.zeros(len(refs), dtype=bool)
+    if finite.any():
+        matches[finite], _, found[finite] = reference_matches(np.asarray(data.columns), refs[finite], params["ppm_tol"])
     shape = len(data), len(refs)
     noise = np.full(shape, np.nan)
     baseline = np.full(shape, np.nan, np.float32)
@@ -108,7 +126,8 @@ def _diagnostics(data, detection, refs, params, backend):
             data.iloc[:, start:start + width], detection, reference_indices=cols, backend=backend,
             feature_aggregation=params["feature_aggregation"],
             baseline_window=params["baseline_window"], noise_window=params["noise_window"],
-            feature_block_size=width, show_progress=False, return_full_baseline=True, return_feature_diagnostics=True)
+            algorithm_settings=params, feature_block_size=width, show_progress=False,
+            return_full_baseline=True, return_feature_diagnostics=True)
         noise[:, indices] = result["feature_noise"][:, cols]
         baseline[:, indices] = result["baseline"][:, cols]
     return np.where(found, np.asarray(data.columns)[matches], np.nan), baseline, noise
@@ -121,8 +140,9 @@ class _TrialRun(ProcessingRun):
         self.active_plan = _scope(plan, stop_at, files)
         self.files = files
         self.records_by_path, self.previews, self.cache, self.reuse = {}, {}, {}, {}
-        nodes = {node["id"]: (node, wires) for node, wires in plan}
-        denoise, inputs = nodes[plan[-1][1]["peaks"]]
+        from ..processing_graph import feature_path
+        from ..workflow.registry import cache_key
+        denoise, inputs, _, _, frames = feature_path(plan)
         self.feature_key = inputs["eic"]
         self.feature_snr = denoise.get("parameters", {}).get("feature_snr", common["feature_snr"])
         self.references = {wires["eic"] for n, wires in plan if n["kind"] == "cells"}
@@ -132,7 +152,7 @@ class _TrialRun(ProcessingRun):
         signature = ([(str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in files],
                      self.config.file_ranges, self.config.backend, self.config.msconvert_path, self.padding,
                      {k: v for k, v in common.items() if k not in ("feature_snr", "max_zero_fraction", "feature_enrichment_min")},
-                     nodes[inputs["eic"]][1]["frames"])
+                     frames["id"], cache_key(n for n, _ in self.active_plan))
         self.signature = deepcopy(signature)
         self.keys = {}
         if previous.get("_signature") != self.signature:
@@ -147,7 +167,7 @@ class _TrialRun(ProcessingRun):
                 settings.pop("feature_snr", None)
             if kind in {"import_mz", "import_spectrum"}:
                 settings["_asset"] = self.assets.get(key)
-                settings["_bounds"] = nodes[nodes[inputs["eic"]][1]["frames"]][0].get("parameters", {})
+                settings["_bounds"] = frames.get("parameters", {})
             spec = kind, list(wires.items()), settings
             self.keys[key] = deepcopy(spec)
             if (kind != "quantify" and previous.get("_keys", {}).get(key) == spec
@@ -186,7 +206,7 @@ class _TrialRun(ProcessingRun):
     def combine_windows(self, inputs, wires, operation, report):
         result = super().combine_windows(inputs, wires, operation, report)
         for path, det in result.detected.items():
-            sources = [entry.detected[path] for entry in inputs.values() if path in entry.detected]
+            sources = [inputs[key].detected[path] for key in ("a", "b") if path in inputs[key].detected]
             for key in ("reference_baseline", "reference_noise", "reference_min_height"):
                 if any(key in entry for entry in sources):
                     det[key] = np.column_stack([entry[key] if key in entry else np.zeros_like(entry["reference_signal"])
@@ -222,13 +242,15 @@ class _TrialRun(ProcessingRun):
         interval = _interval(meta, self.config.file_ranges[str(path)])
         record = self._record(path)
         record.update(frames=meta.index.to_numpy()[interval], rt=meta["rt"].to_numpy()[interval],
-                      tic=meta["tic"].to_numpy()[interval], mz_range=traces.source.bounds)
+                      mz_range=traces.source.bounds)
+        if "tic" in meta:
+            record["tic"] = meta["tic"].to_numpy()[interval]
         masses = traces.axis_for(path).mz
         values = traces.read(path).to_numpy(copy=False)[interval]
         if key == self.feature_key:
             record.update(mz=masses, eic=values, ppm_tol=traces.ppm, match_ppm=traces.ppm)
         if key in self.references and key != self.feature_key:
-            record.update(ref_mz=masses, ref_eic=values)
+            _record_references(record, masses, values, traces.reference_signals)
         return interval
 
     def _windows(self, path, windows, aggregation="max"):
@@ -238,8 +260,8 @@ class _TrialRun(ProcessingRun):
         frames = meta.index.to_numpy()
         d = windows.detected[path]
         borders = np.asarray(d["window_ranges"], dtype=int).reshape(-1, 2)
-        record.update(ref_mz=d["reference_mz_matched"], ref_eic=d["reference_signal"][interval],
-                      ref_baseline=d["reference_baseline"][interval], ref_noise=d["reference_noise"][interval],
+        _record_references(record, d["reference_mz_matched"], d["reference_signal"][interval], d.get("reference_signals"))
+        record.update(ref_baseline=d["reference_baseline"][interval], ref_noise=d["reference_noise"][interval],
                       ref_snr=d["reference_peak_snr"], ref_ratio=d["reference_ratio"][interval],
                       cell_frames=frames[d["quantification_frames" if aggregation == "reference" else "peak_frames"]],
                       confirmed=d["reference_confirmed"],
@@ -274,6 +296,7 @@ class _TrialRun(ProcessingRun):
                 self._record(path).update(intensity=result["intensity"], snr=result["snr"],
                                           score=result["feature_enrichment"], feature_snr=self.feature_snr,
                                           feature_aggregation=params["feature_aggregation"],
+                                          algorithms=params.get("algorithms", {}),
                                           baseline_window=params["baseline_window"], noise_window=params["noise_window"],
                                           eic_context=traces.read(path).to_numpy(copy=False), core_slice=interval,
                                           noise_exclusion_context=det.get("noise_exclusion_mask", det["cell_mask"]),
@@ -308,7 +331,9 @@ class _TrialRun(ProcessingRun):
                 value = replace(value, eic=small, detected=detected)
             else:
                 value = small
-        if preview := _preview(value):
+        from ..workflow.registry import available
+        spec = available("node").get(kind)
+        if preview := (spec.preview(value) if spec and callable(spec.preview) else _preview(value)):
             self.previews[key] = preview
 
     def finish(self, report, warning):
@@ -349,6 +374,8 @@ def run_trial(config, graph, assets=None, *, stop_at=None, progress_callback=Non
     config = replace(config, file_ranges={str(p): _bounds(p, config) for p in files})
     graph = read_workflow(deepcopy(graph), reference_mz=config.reference_mz)
     plan = execution_order(graph)
+    from ..workflow.registry import packages, verify
+    verify(plan, graph)
     common = graph_parameters(config, graph)
     if config.parallel_workers is not None:
         common["compute_threads"] = config.parallel_workers
@@ -356,6 +383,8 @@ def run_trial(config, graph, assets=None, *, stop_at=None, progress_callback=Non
     report(0., "准备试算")
     with TemporaryDirectory(prefix="scmeta-trial-") as directory:
         context = _TrialRun(config, assets or {}, Path(directory), save_preview=False, metadata=None)
+        if len(files) > 1 and any(n.get("parameters", {}).get("file_workers", 1) != 1 for n, _ in plan):
+            context.workers.archives = packages(n for n, _ in plan)
         context.prepare(files, plan, stop_at, previous or {}, common)
         warning = None
         try:
